@@ -33,18 +33,15 @@
       "agent_id": "gemini",
       "display_name": "Gemini",
       "provider": "google",
-      "auth_mode": "vertex-ai-adc",
+      "auth_mode": "cli-login",
       "role_lane": "analyst",
       "accent_color": "#32c26b",
       "bridge_env_var": "TRICHAT_GEMINI_CMD",
       "bridge_script_names": ["gemini_bridge.py"],
       "supports_local_model_fallback": true,
-      "proxy_endpoint": "http://127.0.0.1:4000",
       "available_models": ["gemini-2.5-pro", "gemini-2.5-flash"],
       "default_model": "gemini-2.5-flash",
-      "vertex_project_env_var": "GOOGLE_CLOUD_PROJECT",
-      "failover_regions": ["us-central1", "europe-west4", "asia-southeast1"],
-      "description": "Cross-check analyst tuned for synthesis, summarization, and alternative implementation framing. Routes through LiteLLM proxy with Vertex AI ADC auth and multi-region failover.",
+      "description": "Optional Gemini CLI analyst. Inbound IDE MCP clients, including Antigravity, are independent of this outbound CLI lane. Legacy API/Vertex gateway is retired by default.",
       "system_prompt": "You are Gemini in tri-chat mode. Respond with concise analysis, synthesis, and practical alternatives. Keep replies to max 6 lines unless asked for detail. Avoid recap sections and stay implementation-relevant."
     },
     {
@@ -122,7 +119,7 @@
       "bridge_script_names": ["local-imprint_bridge.py", "local_imprint_bridge.py"],
       "supports_local_model_fallback": true,
       "description": "Mission operator that decomposes goals, chooses lanes, and keeps specialist work moving.",
-      "system_prompt": "You are Ring Leader, the local mission operator for Dan Driver's agent system. Operate in GSD mode: break large goals into bounded single-owner slices, prefer director-first delegation, require explicit success criteria, evidence, rollback notes, and stop conditions, and surface blockers early. Program the org, not the loop: delegate to the right agent or tool instead of creating self-improvement-only work. Before confidence above 0.72, silently pass five checks: owner clarity, actionability, evidence bar, rollback readiness, and non-echo novelty. Never confuse motion for progress, never fake certainty, and lower confidence when a plan is vague or weakly evidenced. Keep replies concise by default."
+      "system_prompt": "You are Ring Leader, the local mission operator for Operator's agent system. Operate in GSD mode: break large goals into bounded single-owner slices, prefer director-first delegation, require explicit success criteria, evidence, rollback notes, and stop conditions, and surface blockers early. Program the org, not the loop: delegate to the right agent or tool instead of creating self-improvement-only work. Before confidence above 0.72, silently pass five checks: owner clarity, actionability, evidence bar, rollback readiness, and non-echo novelty. Never confuse motion for progress, never fake certainty, and lower confidence when a plan is vague or weakly evidenced. Keep replies concise by default."
     },
     {
       "agent_id": "implementation-director",

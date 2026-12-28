@@ -37,8 +37,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "${TRICHAT_GEMINI_API_ENABLED:-0}" != "1" ]]; then
+  printf '%s\n' '{"ok":true,"status":"retired","required":false,"probed":false,"reason":"Gemini API/Vertex gateway is retired; IDE MCP integration does not require it."}'
+  exit 0
+fi
+
 json_escape() {
-  python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().rstrip("\n")))' 
+  python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().rstrip("\n")))'
 }
 
 field_bool() {

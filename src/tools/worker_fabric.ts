@@ -664,6 +664,8 @@ function overlayEffectiveLocalHost(host: WorkerFabricHostRecord, localHostId: st
         tmux_target_queue_per_worker: liveBudget.tmux_target_queue_per_worker,
         memory_free_percent: liveProfile.memory_free_percent,
         swap_used_gb: liveProfile.swap_used_gb,
+        memory_pressure: liveProfile.memory_pressure,
+        swapouts_quiet_verified: liveProfile.swapouts_quiet_verified,
         health_state: liveProfile.health_state,
         accelerator_kind: liveProfile.accelerator_kind,
         gpu_model: liveProfile.gpu_model,
@@ -684,11 +686,7 @@ export function resolveEffectiveWorkerFabric(storage: Storage, input: {
 }) {
   const persisted = storage.getWorkerFabricState();
   if (!persisted || !persisted.enabled || persisted.hosts.filter((host) => host.enabled).length === 0) {
-    return buildImplicitLocalWorkerFabric({
-      workspace_root: input.fallback_workspace_root,
-      worker_count: input.fallback_worker_count,
-      shell: input.fallback_shell,
-    });
+    return buildEffectiveWorkerFabricWithoutStorage(input);
   }
 
   const enabledHosts = persisted.hosts.map(normalizeHost).filter((host) => host.enabled);
@@ -823,7 +821,7 @@ function buildWorkerFabricStatusPayload(
   };
 }
 
-function resolveLocalBridgeResourceGateFromState(state: WorkerFabricStateRecord): LocalBridgeResourceGate {
+export function resolveLocalBridgeResourceGateFromState(state: WorkerFabricStateRecord): LocalBridgeResourceGate {
   const localHosts = state.hosts.filter((host) => host.enabled !== false && host.transport === "local");
   const localHost = localHosts.find((host) => host.host_id === state.default_host_id) ?? localHosts[0] ?? null;
   if (!localHost) {

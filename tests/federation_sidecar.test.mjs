@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -75,8 +76,7 @@ test("sidecar publish aborts a slow peer with structured failure output", async 
       hostId: "local-host",
       agentRuntime: "federation-sidecar",
       bearerToken: "test-token",
-      privateKey:
-        "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEINenNmz+ywU92k5y98Ks+c3za+y4f8BRN34r32aWynFB\n-----END PRIVATE KEY-----\n",
+      privateKey: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }),
       publishTimeoutMs: 25,
     }
   );
@@ -98,48 +98,48 @@ test("sidecar numeric options preserve fallback when the flag is missing", () =>
 test("sidecar resolves .local peer hostnames as transport locators without changing peer identity", async () => {
   const resolved = await resolvePeerTransportTarget(
     {
-      peer: "http://Dans-MBP.local:8787",
-      target_peer: "http://Dans-MBP.local:8787",
+      peer: "http://Coordinator.local:8787",
+      target_peer: "http://Coordinator.local:8787",
       locator_source: "configured",
     },
     {
       resolvePeerHostnames: true,
       peerResolveTimeoutMs: 25,
-      dnsLookup: async () => ({ address: "10.1.2.76" }),
+      dnsLookup: async () => ({ address: "192.0.2.31" }),
     }
   );
 
-  assert.equal(resolved.peer, "http://Dans-MBP.local:8787");
-  assert.equal(resolved.target_peer, "http://10.1.2.76:8787");
+  assert.equal(resolved.peer, "http://Coordinator.local:8787");
+  assert.equal(resolved.target_peer, "http://192.0.2.31:8787");
   assert.equal(resolved.locator_source, "dns_lookup");
-  assert.equal(resolved.resolved_hostname, "dans-mbp.local");
-  assert.equal(resolved.resolved_address, "10.1.2.76");
+  assert.equal(resolved.resolved_hostname, "coordinator.local");
+  assert.equal(resolved.resolved_address, "192.0.2.31");
 });
 
 test("sidecar prefers the current observed locator for publish transport while preserving hostname identity", () => {
   const observedAt = new Date().toISOString();
-  const resolved = resolvePeerPublishTargets(["http://Dans-MBP.local:8787"], [
+  const resolved = resolvePeerPublishTargets(["http://Coordinator.local:8787"], [
     {
-      host_id: "dans-mbp",
+      host_id: "coordinator",
       enabled: true,
       metadata: {
         remote_access: {
           status: "approved",
-          hostname: "Dans-MBP.local",
-          ip_address: "10.1.3.224",
-          allowed_addresses: ["10.1.3.224"],
+          hostname: "Coordinator.local",
+          ip_address: "198.51.100.32",
+          allowed_addresses: ["198.51.100.32"],
         },
         federation: {
           identity: {
-            requesting_remote_address: "192.168.86.28",
+            requesting_remote_address: "192.0.2.41",
             approval_scope: {
-              observed_remote_address: "192.168.86.28",
-              hostname_resolved_addresses: ["10.1.2.76"],
+              observed_remote_address: "192.0.2.41",
+              hostname_resolved_addresses: ["192.0.2.31"],
             },
           },
         },
         remote_locator: {
-          current_ip_address: "192.168.86.28",
+          current_ip_address: "192.0.2.41",
           observed_at: observedAt,
         },
       },
@@ -147,27 +147,27 @@ test("sidecar prefers the current observed locator for publish transport while p
   ]);
 
   assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].peer, "http://Dans-MBP.local:8787");
-  assert.equal(resolved[0].target_peer, "http://192.168.86.28:8787");
-  assert.equal(resolved[0].matched_host_id, "dans-mbp");
+  assert.equal(resolved[0].peer, "http://Coordinator.local:8787");
+  assert.equal(resolved[0].target_peer, "http://192.0.2.41:8787");
+  assert.equal(resolved[0].matched_host_id, "coordinator");
   assert.equal(resolved[0].matched_by, "hostname");
   assert.equal(resolved[0].locator_source, "remote_current_address");
 });
 
 test("sidecar ignores stale observed locators and stays on the configured hostname", () => {
-  const resolved = resolvePeerPublishTargets(["http://Dans-MBP.local:8787"], [
+  const resolved = resolvePeerPublishTargets(["http://Coordinator.local:8787"], [
     {
-      host_id: "dans-mbp",
+      host_id: "coordinator",
       enabled: true,
       metadata: {
         remote_access: {
           status: "approved",
-          hostname: "Dans-MBP.local",
-          ip_address: "10.1.3.224",
-          allowed_addresses: ["10.1.3.224"],
+          hostname: "Coordinator.local",
+          ip_address: "198.51.100.32",
+          allowed_addresses: ["198.51.100.32"],
         },
         remote_locator: {
-          current_ip_address: "192.168.86.28",
+          current_ip_address: "192.0.2.41",
           observed_at: "2026-04-22T15:51:39.000Z",
         },
       },
@@ -175,31 +175,31 @@ test("sidecar ignores stale observed locators and stays on the configured hostna
   ]);
 
   assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].peer, "http://Dans-MBP.local:8787");
-  assert.equal(resolved[0].target_peer, "http://Dans-MBP.local:8787");
-  assert.equal(resolved[0].matched_host_id, "dans-mbp");
+  assert.equal(resolved[0].peer, "http://Coordinator.local:8787");
+  assert.equal(resolved[0].target_peer, "http://Coordinator.local:8787");
+  assert.equal(resolved[0].matched_host_id, "coordinator");
   assert.equal(resolved[0].matched_by, "hostname");
   assert.equal(resolved[0].locator_source, "configured");
 });
 
 test("sidecar leaves the configured peer target alone when no fresher locator is known", () => {
-  const resolved = resolvePeerPublishTargets(["http://Dans-MBP.local:8787"], [
+  const resolved = resolvePeerPublishTargets(["http://Coordinator.local:8787"], [
     {
-      host_id: "dans-mbp",
+      host_id: "coordinator",
       enabled: true,
       metadata: {
         remote_access: {
           status: "approved",
-          hostname: "Dans-MBP.local",
-          ip_address: "10.1.3.224",
-          allowed_addresses: ["10.1.3.224"],
+          hostname: "Coordinator.local",
+          ip_address: "198.51.100.32",
+          allowed_addresses: ["198.51.100.32"],
         },
       },
     },
   ]);
 
   assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].peer, "http://Dans-MBP.local:8787");
-  assert.equal(resolved[0].target_peer, "http://Dans-MBP.local:8787");
+  assert.equal(resolved[0].peer, "http://Coordinator.local:8787");
+  assert.equal(resolved[0].target_peer, "http://Coordinator.local:8787");
   assert.equal(resolved[0].locator_source, "configured");
 });

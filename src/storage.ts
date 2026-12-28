@@ -1373,6 +1373,7 @@ export type GoalAutorunStateRecord = {
 
 export type AutonomyMaintainStateRecord = {
   enabled: boolean;
+  runtime_config?: Record<string, unknown>;
   local_host_id: string;
   interval_seconds: number;
   learning_review_interval_seconds: number;
@@ -2787,6 +2788,9 @@ export class Storage {
     const config = parseJsonObject(row.config_json);
     return {
       enabled: Number(row.enabled ?? 0) === 1,
+      runtime_config: config.runtime_config && typeof config.runtime_config === "object" && !Array.isArray(config.runtime_config)
+        ? config.runtime_config as Record<string, unknown>
+        : {},
       local_host_id: asNullableString(config.local_host_id)?.trim() || "local",
       interval_seconds: parseBoundedInt(config.interval_seconds, 120, 5, 3600),
       learning_review_interval_seconds: parseBoundedInt(config.learning_review_interval_seconds, 300, 60, 604800),
@@ -2829,6 +2833,7 @@ export class Storage {
 
   setAutonomyMaintainState(params: {
     enabled: boolean;
+    runtime_config?: Record<string, unknown>;
     local_host_id?: string;
     interval_seconds: number;
     learning_review_interval_seconds: number;
@@ -2862,6 +2867,7 @@ export class Storage {
     const now = new Date().toISOString();
     const normalized = {
       enabled: Boolean(params.enabled),
+      runtime_config: params.runtime_config ?? this.getAutonomyMaintainState()?.runtime_config ?? {},
       local_host_id: params.local_host_id?.trim() || "local",
       interval_seconds: parseBoundedInt(params.interval_seconds, 120, 5, 3600),
       learning_review_interval_seconds: parseBoundedInt(params.learning_review_interval_seconds, 300, 60, 604800),
@@ -2898,6 +2904,7 @@ export class Storage {
       last_error: params.last_error?.trim() || null,
     };
     const configJson = stableStringify({
+      runtime_config: normalized.runtime_config,
       local_host_id: normalized.local_host_id,
       interval_seconds: normalized.interval_seconds,
       learning_review_interval_seconds: normalized.learning_review_interval_seconds,
@@ -7723,11 +7730,51 @@ export class Storage {
     };
   }
 
+  collectPlanTasks(planId: string, ids: string[]) {
+    // Bound data at the SQLite boundary. Large results remain on the durable
+    // task record and unrelated tasks never enter a reader's process.
+    if (!ids.length || ids.length > 16) throw new Error("Expected 1 to 16 task IDs");
+    const names = ids.map(() => "?").join(", ");
+    const rows = this.db.prepare(
+      `SELECT t.task_id, t.status, t.updated_at,
+              substr(t.last_error, 1, 256) AS error_preview,
+              CASE WHEN length(CAST(t.result_json AS BLOB)) <= 2048 THEN t.result_json END AS result_json,
+              length(CAST(t.result_json AS BLOB)) AS result_bytes
+         FROM tasks t
+        WHERE t.task_id IN (${names})
+          AND t.task_id IN (SELECT task_id FROM plan_steps WHERE plan_id = ? AND task_id IN (${names}))`
+    ).all(...ids, planId, ...ids) as Array<{
+      task_id: string; status: TaskStatus; updated_at: string; error_preview: string | null;
+      result_json: string | null; result_bytes: number | null;
+    }>;
+    const byId = new Map(rows.map((row) => [row.task_id, row]));
+    return ids.map((taskId) => {
+      const row = byId.get(taskId);
+      return {
+        task_id: taskId,
+        status: row?.status ?? "not_found_in_plan",
+        updated_at: row?.updated_at ?? null,
+        result: parseNullableJsonObject(row?.result_json),
+        result_omitted: (row?.result_bytes ?? 0) > 2048,
+        error_preview: row?.error_preview ?? null,
+      };
+    });
+  }
+
   listTasks(params: {
+    task_id?: string;
+    source?: string;
     status?: TaskStatus;
     limit: number;
   }): TaskRecord[] {
+    if (params.task_id) {
+      const task = this.getTaskById(params.task_id);
+      if (!task || (params.status && task.status !== params.status) ||
+          (params.source && task.source !== params.source)) return [];
+      return [task];
+    }
     const limit = Math.max(1, Math.min(500, params.limit));
+    const sourceArgs = params.source ? [params.source] : [];
     const rows = params.status
       ? (this.db
           .prepare(
@@ -7739,11 +7786,11 @@ export class Storage {
                     l.heartbeat_at AS lease_heartbeat_at, l.created_at AS lease_created_at, l.updated_at AS lease_updated_at
              FROM tasks t
              LEFT JOIN task_leases l ON l.task_id = t.task_id
-             WHERE t.status = ?
+             WHERE t.status = ? ${params.source ? "AND t.source = ?" : ""}
              ORDER BY t.priority DESC, t.created_at ASC
              LIMIT ?`
           )
-          .all(params.status, limit) as Array<Record<string, unknown>>)
+          .all(params.status, ...sourceArgs, limit) as Array<Record<string, unknown>>)
       : (this.db
           .prepare(
             `SELECT t.task_id, t.created_at, t.updated_at, t.status, t.priority, t.objective, t.project_dir,
@@ -7754,6 +7801,7 @@ export class Storage {
                     l.heartbeat_at AS lease_heartbeat_at, l.created_at AS lease_created_at, l.updated_at AS lease_updated_at
              FROM tasks t
              LEFT JOIN task_leases l ON l.task_id = t.task_id
+             ${params.source ? "WHERE t.source = ?" : ""}
              ORDER BY
                CASE t.status
                  WHEN 'running' THEN 0
@@ -7766,7 +7814,7 @@ export class Storage {
                t.updated_at DESC
              LIMIT ?`
           )
-          .all(limit) as Array<Record<string, unknown>>);
+          .all(...sourceArgs, limit) as Array<Record<string, unknown>>);
     return rows.map((row) => mapTaskRow(row));
   }
 

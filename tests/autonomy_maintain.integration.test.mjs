@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getAutonomyMaintainRuntimeStatus } from "../dist/tools/autonomy_maintain.js";
+import { getAutonomyMaintainRuntimeStatus, shouldRunTaskAutoRetryCatchup } from "../dist/tools/autonomy_maintain.js";
+
+test("disabled task retry cannot catch up a stale daemon reported by another runtime", () => {
+  const stale = { running: true, last_tick_at: "2020-01-01T00:00:00Z", config: { interval_seconds: 60 } };
+  assert.equal(shouldRunTaskAutoRetryCatchup(false, 2, stale), false);
+  assert.equal(shouldRunTaskAutoRetryCatchup(true, 2, stale), true);
+  assert.equal(shouldRunTaskAutoRetryCatchup(true, 0, stale), false);
+  assert.equal(shouldRunTaskAutoRetryCatchup(true, 2, { ...stale, running: false }), false);
+  assert.equal(shouldRunTaskAutoRetryCatchup(true, 2, { ...stale, last_tick_at: new Date().toISOString() }), false);
+});
 
 test("getAutonomyMaintainRuntimeStatus returns expected runtime shape", () => {
   const status = getAutonomyMaintainRuntimeStatus();

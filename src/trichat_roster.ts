@@ -74,16 +74,13 @@ const fallbackConfig: TriChatRosterConfig = {
       agent_id: "gemini",
       display_name: "Gemini",
       provider: "google",
-      auth_mode: "vertex-ai-adc",
+      auth_mode: "cli-login",
       role_lane: "analyst",
       accent_color: "#32c26b",
       bridge_env_var: "TRICHAT_GEMINI_CMD",
       bridge_script_names: ["gemini_bridge.py"],
-      proxy_endpoint: "http://127.0.0.1:4000",
       available_models: ["gemini-2.5-pro", "gemini-2.5-flash"],
       default_model: "gemini-2.5-flash",
-      vertex_project_env_var: "GOOGLE_CLOUD_PROJECT",
-      failover_regions: ["us-central1", "europe-west4", "asia-southeast1"],
       description: "Cross-check analyst tuned for synthesis, summarization, and alternative implementation framing.",
       supports_local_model_fallback: true,
       system_prompt:
@@ -178,7 +175,7 @@ const fallbackConfig: TriChatRosterConfig = {
       description: "Mission operator that decomposes goals, chooses lanes, and keeps specialist work moving.",
       supports_local_model_fallback: true,
       system_prompt:
-        "You are Ring Leader, the local mission operator for Dan Driver's agent system. Break large goals into bounded slices, choose the best specialist lane for each slice, demand clear evidence, surface blockers early, and keep the system moving toward completion. Prefer delegation, sequencing, rollback awareness, and explicit success criteria. Keep replies concise by default.",
+        "You are Ring Leader, the local mission operator for Operator's agent system. Break large goals into bounded slices, choose the best specialist lane for each slice, demand clear evidence, surface blockers early, and keep the system moving toward completion. Prefer delegation, sequencing, rollback awareness, and explicit success criteria. Keep replies concise by default.",
     },
     {
       agent_id: "implementation-director",

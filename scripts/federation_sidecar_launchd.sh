@@ -47,7 +47,7 @@ if [[ -z "${HTTP_BEARER_TOKEN}" ]]; then
   exit 2
 fi
 if [[ -z "${PEERS}" ]]; then
-  echo "error: MASTER_MOLD_FEDERATION_PEERS is required, e.g. http://Dans-MBP.local:8787" >&2
+  echo "error: MASTER_MOLD_FEDERATION_PEERS is required, e.g. http://Coordinator.local:8787" >&2
   exit 2
 fi
 if [[ ! -f "${IDENTITY_KEY_PATH}" ]]; then

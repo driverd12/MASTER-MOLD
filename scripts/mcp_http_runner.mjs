@@ -94,6 +94,9 @@ async function main() {
 
   const reaped = await reapRepoServerProcesses(repoRoot, {
     excludePids: [process.pid],
+    // Live IDE clients and isolated test servers have their own owners.
+    // Restarting HTTP must not terminate those attached STDIO sessions.
+    orphanOnly: true,
     signalWaitMs: 2000,
   });
   if (reaped.length > 0) {

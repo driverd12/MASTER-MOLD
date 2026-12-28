@@ -236,6 +236,8 @@ import { inboxEnqueue, inboxEnqueueSchema, inboxList, inboxListSchema } from "./
 import {
   taskClaim,
   taskClaimSchema,
+  taskCollect,
+  taskCollectSchema,
   taskComplete,
   taskCompleteSchema,
   taskCreate,
@@ -485,7 +487,7 @@ const DEFAULT_TRICHAT_VERIFY_TIMEOUT_SECONDS = parseBoundedInt(process.env.TRICH
 type ToolEntry = {
   schema: z.ZodTypeAny;
   tool: Tool;
-  handler: (input: any) => Promise<unknown> | unknown;
+  handler: (input: any, context?: { directMcpRequest: boolean }) => Promise<unknown> | unknown;
 };
 
 const trichatVerifySchema = z.object({
@@ -511,13 +513,13 @@ function registerTool(name: string, description: string, schema: z.ZodTypeAny, h
   registerToolCatalogEntry(tool);
 }
 
-async function invokeRegisteredTool(name: string, args: unknown) {
+async function invokeRegisteredTool(name: string, args: unknown, context?: { directMcpRequest: boolean }) {
   const entry = toolRegistry.get(name);
   if (!entry) {
     throw new Error(`Unknown tool: ${name}`);
   }
   const parsed = entry.schema.parse(args ?? {});
-  return entry.handler(parsed);
+  return entry.handler(parsed, context);
 }
 
 function registerPlannerHook(packId: string, hook: DomainPackPlannerHook) {
@@ -2843,8 +2845,12 @@ registerTool("task.create", "Create a durable local task record for autonomous e
   taskCreate(storage, input)
 );
 
-registerTool("task.list", "List durable local tasks with optional status filtering.", taskListSchema, (input) =>
+registerTool("task.list", "List durable local tasks filtered by exact task ID, source or status.", taskListSchema, (input) =>
   taskList(storage, input)
+);
+
+registerTool("task.collect", "Read compact status and results for up to 16 exact task IDs assigned to one plan, optionally waiting on a single shared deadline.", taskCollectSchema, (input) =>
+  taskCollect(storage, input)
 );
 
 registerTool("task.timeline", "Read ordered task lifecycle events from task_events.", taskTimelineSchema, (input) =>
@@ -2894,8 +2900,8 @@ registerTool("cluster.topology", "Track the current and planned lab topology so 
   clusterTopology(storage, input)
 );
 
-registerTool("model.router", "Manage and route across measured local and remote model backends.", modelRouterSchema, (input) =>
-  modelRouter(storage, input)
+registerTool("model.router", "Classify an objective locally, or manage and route across measured local and remote model backends.", modelRouterSchema, (input, context) =>
+  modelRouter(storage, input, context)
 );
 
 registerTool(
@@ -3668,7 +3674,7 @@ function createServerInstance() {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
     try {
-      const result = await invokeRegisteredTool(name, args ?? {});
+      const result = await invokeRegisteredTool(name, args ?? {}, { directMcpRequest: true });
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
       };

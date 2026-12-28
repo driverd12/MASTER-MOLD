@@ -1,3 +1,5 @@
+// Explicit legacy-mode coverage; default retirement is tested separately.
+process.env.TRICHAT_GEMINI_API_ENABLED = "1";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";

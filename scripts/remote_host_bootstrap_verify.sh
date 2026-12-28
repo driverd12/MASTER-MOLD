@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REMOTE_SSH="${1:-${MASTER_MOLD_REMOTE_SSH:-dan.driver@Dans-MBP.local}}"
-REMOTE_REPO_ROOT="${2:-${MASTER_MOLD_REMOTE_REPO_ROOT:-/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD}}"
+REMOTE_SSH="${1:-${MASTER_MOLD_REMOTE_SSH:-operator@Coordinator.local}}"
+REMOTE_REPO_ROOT="${2:-${MASTER_MOLD_REMOTE_REPO_ROOT:-/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD}}"
 GIT_URL="${MASTER_MOLD_BOOTSTRAP_GIT_URL:-git@github.com:driverd12/MASTER-MOLD.git}"
 BRANCH="${MASTER_MOLD_BOOTSTRAP_BRANCH:-main}"
 

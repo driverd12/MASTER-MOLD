@@ -3,8 +3,12 @@ import { spawnSync } from "node:child_process";
 import { probeLocalAccelerator } from "./local_accelerator_probe.js";
 
 export type LocalThermalPressure = "nominal" | "fair" | "serious" | "critical";
+type DarwinMemoryEvidence = {
+  memory_pressure?: "normal" | "warning" | "critical" | null;
+  swapouts_quiet_verified?: boolean;
+};
 
-export type LocalHostProfile = {
+export type LocalHostProfile = DarwinMemoryEvidence & {
   generated_at: string;
   platform: NodeJS.Platform;
   arch: string;
@@ -158,12 +162,7 @@ function detectCpuUtilization(cpuCount: number) {
   return cpuCount > 0 ? Number(clamp((os.loadavg()[0] || 0) / cpuCount, 0, 1).toFixed(4)) : 0;
 }
 
-function detectSwapUsedGb() {
-  const result = spawnSync("sysctl", ["vm.swapusage"], { encoding: "utf8" });
-  if (result.status !== 0) {
-    return 0;
-  }
-  const text = String(result.stdout || "");
+function parseSwapUsedGb(text: string) {
   const match = /used\s*=\s*([\d.]+)\s*([KMGTP])?/i.exec(text);
   if (!match) {
     return 0;
@@ -178,15 +177,63 @@ function detectSwapUsedGb() {
   return Number((value * multiplier).toFixed(4));
 }
 
-function hasRetainedSwapHeadroom(input: {
+export function createSwapoutMonitor() {
+  let previous: { count: number; since: number; lastSeen: number } | null = null;
+  return (count: number | null, now: number): boolean => {
+    if (count === null || !Number.isSafeInteger(count) || count < 0) {
+      previous = null;
+      return false;
+    }
+    // A fresh pair must cover ten seconds. Restart the window after a missed heartbeat or counter reset.
+    if (!previous || count !== previous.count || now < previous.lastSeen || now - previous.lastSeen > 300_000) {
+      previous = { count, since: now, lastSeen: now };
+      return false;
+    }
+    previous.lastSeen = now;
+    return now - previous.since >= 10_000;
+  };
+}
+
+const observeSwapouts = createSwapoutMonitor();
+
+function captureSwapAndPressure(): DarwinMemoryEvidence & { swap_used_gb: number } {
+  const names = ["vm.swapusage"];
+  if (process.platform === "darwin") names.push("kern.memorystatus_vm_pressure_level");
+  const result = spawnSync("sysctl", names, { encoding: "utf8", timeout: 1000 });
+  // sysctl may still return valid swap data when the optional pressure key is unavailable.
+  const text = result.error ? "" : result.stdout ?? "";
+  const swapUsedGb = parseSwapUsedGb(text);
+  if (process.platform !== "darwin") return { swap_used_gb: swapUsedGb };
+  // XNU exports the dispatch pressure mask through this sysctl (normal=1, warning=2, critical=4).
+  const level = /^kern\.memorystatus_vm_pressure_level:\s*(\d+)\s*$/m.exec(text)?.[1];
+  const levels = { "1": "normal", "2": "warning", "4": "critical" } as const;
+  const pressure = level === "1" || level === "2" || level === "4" ? levels[level] : null;
+  let swapouts: number | null = null;
+  if (pressure === "normal" && swapUsedGb >= 4 && swapUsedGb < 8) {
+    const vm = spawnSync("/usr/bin/vm_stat", [], { encoding: "utf8", timeout: 1000 });
+    const match = vm.status === 0 && /^Swapouts:\s+(\d+)\.?\s*$/m.exec(vm.stdout);
+    if (match) swapouts = Number(match[1]);
+  }
+  return {
+    swap_used_gb: swapUsedGb,
+    memory_pressure: pressure,
+    swapouts_quiet_verified: observeSwapouts(swapouts, performance.now()),
+  };
+}
+
+function hasRetainedSwapHeadroom(input: DarwinMemoryEvidence & {
   memory_available_gb: number;
   memory_free_percent: number;
   cpu_utilization: number;
+  swap_used_gb: number;
 }) {
-  return input.memory_available_gb >= 24 && input.memory_free_percent >= 35 && input.cpu_utilization < 0.9;
+  const verifiedRetainedSwap = input.memory_pressure === "normal" && input.swapouts_quiet_verified === true &&
+    input.swap_used_gb >= 4 && input.swap_used_gb < 8 && input.memory_available_gb >= 12;
+  return (input.memory_available_gb >= 24 || verifiedRetainedSwap) &&
+    input.memory_free_percent >= 35 && input.cpu_utilization < 0.9;
 }
 
-export function resolveLocalHostHealthState(input: {
+export function resolveLocalHostHealthState(input: DarwinMemoryEvidence & {
   thermal_pressure: LocalThermalPressure;
   memory_available_gb: number;
   memory_free_percent: number;
@@ -194,7 +241,7 @@ export function resolveLocalHostHealthState(input: {
   cpu_utilization: number;
   degraded_signal?: boolean;
 }) {
-  if (input.degraded_signal) {
+  if (input.degraded_signal || input.memory_pressure === "warning" || input.memory_pressure === "critical") {
     return "degraded" as const;
   }
   const retainedSwapPressure = input.swap_used_gb >= 4 && !hasRetainedSwapHeadroom(input);
@@ -232,19 +279,17 @@ export function resolveLocalHostHealthState(input: {
 export function isLocalHostSafeForAutonomyEval(
   profile: Pick<
     LocalHostProfile,
-    "health_state" | "thermal_pressure" | "memory_available_gb" | "memory_free_percent" | "swap_used_gb" | "cpu_utilization"
+    "health_state" | "thermal_pressure" | "memory_available_gb" | "memory_free_percent" | "swap_used_gb" |
+    "cpu_utilization" | keyof DarwinMemoryEvidence
   >
 ) {
-  if (profile.health_state !== "healthy") {
+  if (profile.health_state !== "healthy" || profile.memory_pressure === "warning" || profile.memory_pressure === "critical") {
     return false;
   }
   if (profile.thermal_pressure === "serious" || profile.thermal_pressure === "critical") {
     return false;
   }
   if (profile.memory_available_gb < 12 || profile.memory_free_percent < 18) {
-    return false;
-  }
-  if (profile.swap_used_gb >= 8 && !hasRetainedSwapHeadroom(profile)) {
     return false;
   }
   if (profile.swap_used_gb >= 4 && !hasRetainedSwapHeadroom(profile)) {
@@ -458,7 +503,8 @@ export function captureLocalHostProfile(input?: {
   const pressureAvailableGb =
     memoryTotalGb > 0 ? Number(((memoryTotalGb * Math.max(0, Math.min(100, memoryFreePercent))) / 100).toFixed(4)) : 0;
   const memoryAvailableGb = Number(Math.max(freeMemGb, pressureAvailableGb).toFixed(4));
-  const swapUsedGb = detectSwapUsedGb();
+  const memoryEvidence = captureSwapAndPressure();
+  const swapUsedGb = memoryEvidence.swap_used_gb;
   const thermalPressure = detectThermalPressure();
   const cpuUtilization = detectCpuUtilization(cpuCount);
   const diskFreeGb = readDiskFreeGb(input?.workspace_root ?? process.cwd());
@@ -468,15 +514,16 @@ export function captureLocalHostProfile(input?: {
     workspace_root: input?.workspace_root ?? null,
   });
   const healthState = resolveLocalHostHealthState({
+    ...memoryEvidence,
     thermal_pressure: thermalPressure,
     memory_available_gb: memoryAvailableGb,
     memory_free_percent: memoryFreePercent,
-    swap_used_gb: swapUsedGb,
     cpu_utilization: cpuUtilization,
     degraded_signal: input?.degraded_signal,
   });
 
   return {
+    ...memoryEvidence,
     generated_at: new Date().toISOString(),
     platform: process.platform,
     arch: process.arch,
@@ -486,7 +533,6 @@ export function captureLocalHostProfile(input?: {
     memory_total_gb: memoryTotalGb,
     memory_available_gb: memoryAvailableGb,
     memory_free_percent: memoryFreePercent,
-    swap_used_gb: swapUsedGb,
     disk_free_gb: diskFreeGb,
     thermal_pressure: thermalPressure,
     cpu_utilization: cpuUtilization,

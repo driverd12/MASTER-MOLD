@@ -1,3 +1,4 @@
+import { isGeminiApiEnabled } from "./litellm_proxy_probe.js";
 import type { AgentSessionRecord } from "./storage.js";
 
 function asDict(value: unknown): Record<string, unknown> {
@@ -388,12 +389,21 @@ function buildProviderSignals(raw: Record<string, unknown>) {
       | null = null;
     const metadata = asDict(entry.metadata);
     const litellmProxy = asDict(metadata.litellm_proxy);
-    const vertexAdcMode =
+    const vertexMetadata =
       clientId === "gemini-cli" &&
       (String(metadata.auth_mode ?? "").trim().toLowerCase() === "vertex-ai-adc" ||
         metadata.adc_present === true ||
         Object.keys(litellmProxy).length > 0);
-    if (vertexAdcMode && metadata.adc_present === true && litellmProxy.healthy === true) {
+    const vertexAdcMode = isGeminiApiEnabled() && vertexMetadata;
+    if (vertexMetadata && !isGeminiApiEnabled()) {
+      signal = {
+        state: "sleeping",
+        activity: `${displayName} CLI status unverified`,
+        detail: "Legacy API gateway is retired; previous proxy health does not verify the CLI or IDE.",
+        location: "sofa",
+        priority: 3,
+      };
+    } else if (vertexAdcMode && metadata.adc_present === true && litellmProxy.healthy === true) {
       const endpoint = String(litellmProxy.endpoint ?? "LiteLLM proxy").trim() || "LiteLLM proxy";
       signal = {
         state: "ready",

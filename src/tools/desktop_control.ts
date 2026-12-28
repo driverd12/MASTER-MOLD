@@ -11,6 +11,13 @@ import { mutationSchema, runIdempotentMutation } from "./mutation.js";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const desktopListenScriptPath = path.join(repoRoot, "scripts", "desktop_listen.swift");
 
+const desktopHelperPath = path.join(repoRoot, "dist", "native", "macos-desktop");
+const captureRegionSchema = z.object({
+  x: z.number().int().min(-131072).max(131072),
+  y: z.number().int().min(-131072).max(131072),
+  width: z.number().int().min(1).max(32768),
+  height: z.number().int().min(1).max(32768),
+});
 const modifierSchema = z.enum(["command", "control", "option", "shift"]);
 const sourceSchema = z.object({
   source_client: z.string().optional(),
@@ -47,6 +54,7 @@ export const desktopObserveSchema = z
     action: z.enum(["status", "frontmost_app", "clipboard", "screenshot"]).default("status"),
     mutation: mutationSchema.optional(),
     format: z.enum(["png"]).default("png"),
+    region: captureRegionSchema.optional(),
     filename: z.string().min(1).max(200).optional(),
     delay_ms: z.number().int().min(0).max(10000).default(0),
     ...sourceSchema.shape,
@@ -184,6 +192,20 @@ function compactText(value: string, limit = 240) {
 }
 
 function commandExists(command: string) {
+  // A Mac heartbeat checks six fixed program names. Re-read PATH and file
+  // permissions each time so changes are visible without spawning six lookup processes.
+  if (process.platform === "darwin") {
+    return (process.env.PATH ?? "/usr/bin:/bin").split(path.delimiter).some((directory) => {
+      const candidate = path.join(directory, command);
+      try {
+        if (!fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) return false;
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
   const result = spawnSync("which", [command], { stdio: "ignore" });
   return result.status === 0;
 }
@@ -1183,13 +1205,29 @@ function runFrontmostAppQuery(timeoutMs: number) {
   if (process.platform !== "darwin") {
     throw new Error("frontmost app inspection is currently supported on macOS only");
   }
+  const started = performance.now();
+  if (fs.existsSync(desktopHelperPath)) {
+    const native = runCommand(desktopHelperPath, ["frontmost"], { timeoutMs: Math.min(timeoutMs, 500) });
+    if (native.ok) {
+      try {
+        const value = JSON.parse(native.stdout);
+        if (typeof value?.app_name === "string" && typeof value.window_title === "string") {
+          return { app_name: value.app_name, window_title: value.window_title };
+        }
+      } catch {
+        // A partial helper response can still be recovered through System Events.
+      }
+    }
+  }
+  const remainingMs = Math.floor(timeoutMs - (performance.now() - started));
+  if (remainingMs <= 0) throw new Error("frontmost app query timed out");
   const script = [
     'tell application "System Events"',
     "set frontProcess to first application process whose frontmost is true",
     "set appName to name of frontProcess",
     'set windowTitle to ""',
     "try",
-    "if (count of windows of frontProcess) > 0 then set windowTitle to name of front window of frontProcess",
+    "set windowTitle to name of front window of frontProcess",
     "end try",
     "return appName & linefeed & windowTitle",
     "end tell",
@@ -1197,7 +1235,7 @@ function runFrontmostAppQuery(timeoutMs: number) {
   const result = runCommand(
     "osascript",
     script.flatMap((line) => ["-e", line]),
-    { timeoutMs }
+    { timeoutMs: remainingMs }
   );
   if (!result.ok) {
     throw new Error(compactText(result.error || result.stderr || result.stdout || "frontmost app query failed", 300));
@@ -1241,11 +1279,15 @@ function writeClipboardText(text: string, timeoutMs: number) {
   return { dry_run: false };
 }
 
-function captureScreenshot(outputPath: string, delayMs: number, timeoutMs: number) {
+function captureScreenshot(
+  outputPath: string, delayMs: number, timeoutMs: number, region?: z.infer<typeof captureRegionSchema>
+) {
+  const regionInfo = region ? { region } : {};
   if (isDryRunEnabled()) {
     return {
       dry_run: true,
       output_path: outputPath,
+      ...regionInfo,
       size_bytes: 0,
     };
   }
@@ -1255,7 +1297,8 @@ function captureScreenshot(outputPath: string, delayMs: number, timeoutMs: numbe
   if (delayMs > 0) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
   }
-  const result = runCommand("screencapture", ["-x", "-t", "png", outputPath], {
+  const bounds = region ? ["-R", [region.x, region.y, region.width, region.height].join(",")] : [];
+  const result = runCommand("screencapture", ["-x", "-t", "png", ...bounds, outputPath], {
     timeoutMs,
   });
   if (!result.ok) {
@@ -1266,6 +1309,7 @@ function captureScreenshot(outputPath: string, delayMs: number, timeoutMs: numbe
     dry_run: false,
     output_path: outputPath,
     size_bytes: stat.size,
+    ...regionInfo,
   };
 }
 
@@ -1320,62 +1364,42 @@ const specialKeyCodeMap: Record<string, number> = {
   up: 126,
 };
 
-function sendTextToFrontmostApp(text: string, targetApp: string | null, timeoutMs: number) {
-  if (isDryRunEnabled()) {
-    return { dry_run: true };
+function sendKeyboardInput(
+  value: string, targetApp: string | null, timeoutMs: number, keyPress = false, modifiers?: string[]
+) {
+  if (isDryRunEnabled()) return { dry_run: true };
+  if (process.platform !== "darwin") throw new Error("keyboard input is currently supported on macOS only");
+  const lower = value.trim().toLowerCase();
+  const code = keyPress && Object.hasOwn(specialKeyCodeMap, lower) ? specialKeyCodeMap[lower] : undefined;
+  const usingClause = keyPress ? modifierList(modifiers) : null;
+  if (targetApp) {
+    const helper = path.join(repoRoot, "dist", "native", "focused-keyboard");
+    if (!fs.existsSync(helper)) throw new Error("Targeted keyboard input requires the macOS desktop build");
+    const deadline = performance.now() + timeoutMs;
+    const send = (waitForTarget: boolean) => runCommand(helper, [], {
+      input: JSON.stringify({ target: targetApp, text: value, key_code: code, modifiers: modifiers ?? [], wait_for_target: waitForTarget }),
+      timeoutMs: Math.max(1, Math.floor(deadline - performance.now())),
+    });
+    let result = send(false);
+    if (result.status === 3 && performance.now() < deadline) {
+      // The helper returns 3 only before any event. A partial send never retries.
+      openApp(targetApp, Math.max(1, Math.floor(deadline - performance.now())));
+      if (performance.now() < deadline) result = send(true);
+    }
+    if (!result.ok) throw new Error(compactText(result.error || result.stderr || "Target did not acquire focus", 300));
+    return { dry_run: false };
   }
-  if (process.platform !== "darwin") {
-    throw new Error("text input is currently supported on macOS only");
-  }
-  const script = [
+  const command = code === undefined ? "keystroke inputValue" : `key code ${code}`;
+  const lines = [
     "on run argv",
-    'set typedText to item 1 of argv',
-    'set targetApp to ""',
-    'if (count of argv) > 1 then set targetApp to item 2 of argv',
-    'if targetApp is not "" then tell application targetApp to activate',
-    "delay 0.1",
-    'tell application "System Events" to keystroke typedText',
+    "set inputValue to item 1 of argv",
+    `tell application "System Events" to ${command}${usingClause ? ` using ${usingClause}` : ""}`,
     "end run",
   ];
-  const args = script.flatMap((line) => ["-e", line]);
-  args.push(text);
-  if (targetApp) {
-    args.push(targetApp);
-  }
+  const args = [...lines.flatMap((line) => ["-e", line]), "--", value];
   const result = runCommand("osascript", args, { timeoutMs });
   if (!result.ok) {
-    throw new Error(compactText(result.error || result.stderr || result.stdout || "text input failed", 300));
-  }
-  return { dry_run: false };
-}
-
-function pressKey(key: string, modifiers: string[] | undefined, targetApp: string | null, timeoutMs: number) {
-  if (isDryRunEnabled()) {
-    return { dry_run: true };
-  }
-  if (process.platform !== "darwin") {
-    throw new Error("key presses are currently supported on macOS only");
-  }
-  const lowerKey = key.trim().toLowerCase();
-  const usingClause = modifierList(modifiers);
-  const body =
-    specialKeyCodeMap[lowerKey] !== undefined
-      ? `key code ${specialKeyCodeMap[lowerKey]}${usingClause ? ` using ${usingClause}` : ""}`
-      : `keystroke ${JSON.stringify(key)}${usingClause ? ` using ${usingClause}` : ""}`;
-  const script = [
-    'set targetApp to ""',
-    ...(targetApp ? [`set targetApp to ${JSON.stringify(targetApp)}`, 'tell application targetApp to activate', "delay 0.1"] : []),
-    'tell application "System Events"',
-    body,
-    "end tell",
-  ];
-  const result = runCommand(
-    "osascript",
-    script.flatMap((line) => ["-e", line]),
-    { timeoutMs }
-  );
-  if (!result.ok) {
-    throw new Error(compactText(result.error || result.stderr || result.stdout || "key press failed", 300));
+    throw new Error(compactText(result.error || result.stderr || result.stdout || "keyboard input failed", 300));
   }
   return { dry_run: false };
 }
@@ -1558,7 +1582,7 @@ export function desktopObserve(storage: Storage, input: z.infer<typeof desktopOb
     payload: input,
     execute: () => {
       const outputPath = buildOutputPath(state.screenshot_dir, "desktop-screenshot", input.format, input.filename);
-      const screenshot = captureScreenshot(outputPath, input.delay_ms, state.action_timeout_ms);
+      const screenshot = captureScreenshot(outputPath, input.delay_ms, state.action_timeout_ms, input.region);
       const frontmost = readFrontmostOverride() ?? { app_name: state.last_frontmost_app ?? "", window_title: state.last_frontmost_window ?? "" };
       const nextState = storage.setDesktopControlState({
         last_observation_at: new Date().toISOString(),
@@ -1899,9 +1923,9 @@ export function desktopAct(storage: Storage, input: z.infer<typeof desktopActSch
       } else if (input.action === "set_clipboard") {
         dryRun = writeClipboardText(input.text!, state.action_timeout_ms).dry_run;
       } else if (input.action === "type_text") {
-        dryRun = sendTextToFrontmostApp(input.text!, readString(input.target_app), state.action_timeout_ms).dry_run;
+        dryRun = sendKeyboardInput(input.text!, readString(input.target_app), state.action_timeout_ms).dry_run;
       } else if (input.action === "key_press") {
-        dryRun = pressKey(input.key!, input.modifiers, readString(input.target_app), state.action_timeout_ms).dry_run;
+        dryRun = sendKeyboardInput(input.key!, readString(input.target_app), state.action_timeout_ms, true, input.modifiers).dry_run;
       }
 
       const nextState = storage.setDesktopControlState({

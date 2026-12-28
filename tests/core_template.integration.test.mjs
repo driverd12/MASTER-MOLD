@@ -3793,12 +3793,12 @@ test("worker.fabric stages and approves a remote Mac host with durable identity 
       action: "stage_remote_host",
       mutation: nextMutation(testId, "worker.fabric.stage_remote_host", () => mutationCounter++),
       remote_host: {
-        host_id: "dans-mbp",
+        host_id: "coordinator",
         display_name: "Dan's MacBook Pro",
-        hostname: "Dans-MBP.local",
-        ip_address: "10.1.2.76",
-        ssh_user: "dan.driver",
-        workspace_root: "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD",
+        hostname: "Coordinator.local",
+        ip_address: "192.0.2.31",
+        ssh_user: "operator",
+        workspace_root: "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD",
         worker_count: 1,
         agent_runtime: "claude",
         model_label: "Claude Opus",
@@ -3806,24 +3806,24 @@ test("worker.fabric stages and approves a remote Mac host with durable identity 
         tags: ["mac", "remote", "agent-host"],
       },
     });
-    const stagedHost = staged.state.hosts.find((host) => host.host_id === "dans-mbp");
+    const stagedHost = staged.state.hosts.find((host) => host.host_id === "coordinator");
     assert.ok(stagedHost);
     assert.equal(stagedHost.enabled, false);
     assert.equal(stagedHost.transport, "ssh");
-    assert.equal(stagedHost.ssh_destination, "dan.driver@Dans-MBP.local");
+    assert.equal(stagedHost.ssh_destination, "operator@Coordinator.local");
     assert.equal(stagedHost.metadata.remote_access.status, "pending");
-    assert.equal(stagedHost.metadata.remote_access.ip_address, "10.1.2.76");
+    assert.equal(stagedHost.metadata.remote_access.ip_address, "192.0.2.31");
     assert.equal(stagedHost.metadata.remote_access.agent_runtime, "claude");
     assert.equal(stagedHost.metadata.remote_access.model_label, "Claude Opus");
-    assert.ok(stagedHost.metadata.remote_access.allowed_addresses.includes("10.1.2.76"));
+    assert.ok(stagedHost.metadata.remote_access.allowed_addresses.includes("192.0.2.31"));
     assert.equal(typeof stagedHost.metadata.remote_access.pairing_code, "string");
 
     const approved = await callTool(client, "worker.fabric", {
       action: "approve_remote_host",
       mutation: nextMutation(testId, "worker.fabric.approve_remote_host", () => mutationCounter++),
-      host_id: "dans-mbp",
+      host_id: "coordinator",
     });
-    const approvedHost = approved.state.hosts.find((host) => host.host_id === "dans-mbp");
+    const approvedHost = approved.state.hosts.find((host) => host.host_id === "coordinator");
     assert.ok(approvedHost);
     assert.equal(approvedHost.enabled, true);
     assert.equal(approvedHost.metadata.remote_access.status, "approved");
@@ -3832,34 +3832,34 @@ test("worker.fabric stages and approves a remote Mac host with durable identity 
     assert.equal(approvedHost.tags.includes("pending-host"), false);
 
     const summary = await callTool(client, "kernel.summary", {});
-    const summaryHost = summary.worker_fabric.hosts.find((host) => host.host_id === "dans-mbp");
+    const summaryHost = summary.worker_fabric.hosts.find((host) => host.host_id === "coordinator");
     assert.ok(summaryHost);
     assert.equal(summaryHost.remote_access_status, "approved");
-    assert.equal(summaryHost.remote_hostname, "Dans-MBP.local");
-    assert.equal(summaryHost.remote_ip_address, "10.1.2.76");
-    assert.equal(summaryHost.remote_approved_ip_address, "10.1.2.76");
+    assert.equal(summaryHost.remote_hostname, "Coordinator.local");
+    assert.equal(summaryHost.remote_ip_address, "192.0.2.31");
+    assert.equal(summaryHost.remote_approved_ip_address, "192.0.2.31");
     assert.equal(summaryHost.remote_current_address, null);
     assert.equal(summaryHost.remote_agent_runtime, "claude");
     assert.equal(summaryHost.remote_model_label, "Claude Opus");
-    assert.ok(summaryHost.remote_allowed_addresses.includes("10.1.2.76"));
+    assert.ok(summaryHost.remote_allowed_addresses.includes("192.0.2.31"));
 
     await callTool(client, "worker.fabric", {
       action: "heartbeat",
       mutation: nextMutation(testId, "worker.fabric.heartbeat.remote_locator", () => mutationCounter++),
-      host_id: "dans-mbp",
+      host_id: "coordinator",
       metadata: {
         federation: {
           identity: {
-            requesting_remote_address: "10.1.2.76",
-            captured_hostname: "Dans-MBP.local",
+            requesting_remote_address: "192.0.2.31",
+            captured_hostname: "Coordinator.local",
             captured_agent_runtime: "claude",
             captured_model_label: "Claude Opus",
             approval_scope: {
               matched_by: "approved_host_hostname",
-              observed_remote_address: "10.1.2.76",
-              approved_ip_address: "10.1.3.224",
-              allowed_addresses: ["10.1.3.224"],
-              hostname_resolved_addresses: ["10.1.2.76"],
+              observed_remote_address: "192.0.2.31",
+              approved_ip_address: "198.51.100.32",
+              allowed_addresses: ["198.51.100.32"],
+              hostname_resolved_addresses: ["192.0.2.31"],
             },
           },
           last_ingest_at: "2026-04-23T12:00:00.000Z",
@@ -3872,11 +3872,11 @@ test("worker.fabric stages and approves a remote Mac host with durable identity 
     });
 
     const refreshedSummary = await callTool(client, "kernel.summary", {});
-    const refreshedHost = refreshedSummary.worker_fabric.hosts.find((host) => host.host_id === "dans-mbp");
+    const refreshedHost = refreshedSummary.worker_fabric.hosts.find((host) => host.host_id === "coordinator");
     assert.ok(refreshedHost);
-    assert.equal(refreshedHost.remote_ip_address, "10.1.3.224");
-    assert.equal(refreshedHost.remote_approved_ip_address, "10.1.3.224");
-    assert.equal(refreshedHost.remote_current_address, "10.1.2.76");
+    assert.equal(refreshedHost.remote_ip_address, "198.51.100.32");
+    assert.equal(refreshedHost.remote_approved_ip_address, "198.51.100.32");
+    assert.equal(refreshedHost.remote_current_address, "192.0.2.31");
     assert.equal(refreshedHost.remote_locator_observed_at, "2026-04-23T12:00:00.000Z");
     assert.equal(refreshedHost.remote_locator_matched_by, "approved_host_hostname");
   } finally {

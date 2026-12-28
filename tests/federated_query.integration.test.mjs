@@ -36,15 +36,15 @@ test("knowledge.query includes signed federated summaries while who_knows stays 
       created_at: "2026-04-24T18:00:00.000Z",
       event_type: "federation.ingest",
       entity_type: "worker_fabric_host",
-      entity_id: "dans-mbp",
+      entity_id: "coordinator",
       status: "ok",
-      summary: "signed slim federation ingest from dans-mbp",
+      summary: "signed slim federation ingest from coordinator",
       details: {
         federation_identity: {
-          requesting_host_id: "dans-mbp",
-          requesting_remote_address: "192.168.86.28",
-          captured_from_host_id: "dans-mbp",
-          captured_hostname: "Dans-MBP.local",
+          requesting_host_id: "coordinator",
+          requesting_remote_address: "192.0.2.41",
+          captured_from_host_id: "coordinator",
+          captured_hostname: "Coordinator.local",
           captured_agent_runtime: "claude",
           captured_model_label: "Claude Opus",
           signed_at: "2026-04-24T18:00:00.000Z",
@@ -91,9 +91,9 @@ test("knowledge.query includes signed federated summaries while who_knows stays 
           ],
           capabilities: [
             {
-              capability_id: "dans-mbp:capability-summary",
-              host_id: "dans-mbp",
-              hostname: "Dans-MBP.local",
+              capability_id: "coordinator:capability-summary",
+              host_id: "coordinator",
+              hostname: "Coordinator.local",
               worker_fabric: {
                 status: "enabled",
                 summary: "worker fabric backend accepts local and remote task delegation",
@@ -135,8 +135,8 @@ test("knowledge.query includes signed federated summaries while who_knows stays 
     assert.equal(federated.counts.federated_matches, 1);
     assert.equal(federated.federated_matches.length, 1);
     assert.equal(federated.federated_matches[0].type, "federated_memory");
-    assert.equal(federated.federated_matches[0].host_id, "dans-mbp");
-    assert.equal(federated.federated_matches[0].hostname, "Dans-MBP.local");
+    assert.equal(federated.federated_matches[0].host_id, "coordinator");
+    assert.equal(federated.federated_matches[0].hostname, "Coordinator.local");
     assert.equal(federated.federated_matches[0].signature_verification_result.status, "verified");
     assert.equal(federated.federated_matches[0].approval_scope.matched_by, "approved_host_identity");
     assert.match(federated.federated_matches[0].text, /duo reset before dispatch/i);
@@ -150,12 +150,12 @@ test("knowledge.query includes signed federated summaries while who_knows stays 
     assert.equal(goalOnly.counts.federated_matches, 1);
     assert.equal(goalOnly.federated_matches[0].type, "federated_goal");
     assert.equal(goalOnly.federated_matches[0].kind, "goal");
-    assert.equal(goalOnly.federated_matches[0].host_id, "dans-mbp");
+    assert.equal(goalOnly.federated_matches[0].host_id, "coordinator");
 
     const blockerOnly = await callTool(client, "knowledge.query", {
       query: "duo token expired bootstrap",
       federated_focus: "blocker",
-      federated_host_ids: ["dans-mbp"],
+      federated_host_ids: ["coordinator"],
       federated_trust_statuses: ["verified"],
       federated_provenance: "approved_host_identity",
       limit: 5,
@@ -176,7 +176,7 @@ test("knowledge.query includes signed federated summaries while who_knows stays 
     assert.equal(capabilityOnly.counts.federated_matches, 1);
     assert.equal(capabilityOnly.federated_matches[0].type, "federated_capability");
     assert.equal(capabilityOnly.federated_matches[0].kind, "capability");
-    assert.equal(capabilityOnly.federated_matches[0].summary.capability_id, "dans-mbp:capability-summary");
+    assert.equal(capabilityOnly.federated_matches[0].summary.capability_id, "coordinator:capability-summary");
   } finally {
     await client.close().catch(() => {});
     fs.rmSync(tempDir, { recursive: true, force: true });

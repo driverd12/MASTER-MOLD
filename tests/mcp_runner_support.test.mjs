@@ -225,7 +225,7 @@ test("runAutonomyKeepaliveOnce normalizes attention-only maintain results to suc
       ok: true,
       release: () => {},
     }),
-    callToolFn: () => ({
+    callToolFn: (_root, input) => input.args.action === "status" ? { state: { enabled: true }, runtime: { config: { enable_self_drive: false } } } : ({
       ok: false,
       actions: ["eval.autonomy.control-plane.below_threshold"],
       status: {
@@ -245,6 +245,34 @@ test("runAutonomyKeepaliveOnce normalizes attention-only maintain results to suc
   assert.equal(result.health_ok, false);
   assert.equal(result.attention_only, true);
   assert.equal(result.eval?.aggregate_metric_value, 50);
+});
+
+test("keepalive preserves the runtime's bounded flags instead of enabling work", async () => {
+  const config = { ensure_bootstrap: false, autostart_ring_leader: false, start_goal_autorun_daemon: false, start_runtime_workers: false, run_task_recovery: false, maintain_tmux_controller: false, enable_self_drive: false, run_optimizer_if_due: false };
+  const calls = [];
+  const result = await runAutonomyKeepaliveOnce({
+    repoRoot: process.cwd(), transport: "http", env: {}, now: 1710000000400, pid: 4444,
+    acquireLockFn: async () => ({ ok: true, release: () => {} }), waitForHttpReadyFn: async () => true,
+    callToolFn: (_root, input) => {
+      calls.push(input);
+      return input.args.action === "status" ? { state: { enabled: true }, runtime: { config } } : { ok: true };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 2);
+  for (const key of Object.keys(config)) assert.equal(calls[1].args[key], false, key);
+});
+
+test("keepalive fails closed when runtime configuration cannot be read", async () => {
+  let calls = 0;
+  const result = await runAutonomyKeepaliveOnce({
+    repoRoot: process.cwd(), transport: "http", env: {}, now: 1710000000500, pid: 5555,
+    acquireLockFn: async () => ({ ok: true, release: () => {} }), waitForHttpReadyFn: async () => true,
+    callToolFn: () => { calls++; return {}; },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "maintenance_config_unavailable");
 });
 
 test("runAutonomyKeepaliveOnce reports http readiness misses as retryable failures", async () => {

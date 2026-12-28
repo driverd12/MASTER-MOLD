@@ -4,6 +4,33 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Storage } from "../dist/storage.js";
+import { captureLocalHostProfile, captureLocalHostProfileCached, resetLocalHostProfileCache } from "../dist/local_host_profile.js";
+import { buildImplicitLocalWorkerFabric, resolveEffectiveWorkerFabric } from "../dist/tools/worker_fabric.js";
+
+test("configured and implicit local fabric hosts report the observed pressure", () => {
+  const fakeWorkspace = os.tmpdir();
+  const local = { workspace_root: fakeWorkspace, worker_count: 1, shell: "/bin/sh" };
+  const options = { fallback_workspace_root: fakeWorkspace, fallback_worker_count: 1, fallback_shell: local.shell };
+  const sample = { ...captureLocalHostProfile(), memory_pressure: "warning", swapouts_quiet_verified: false,
+    health_state: "degraded" };
+  const previousTtl = process.env.MASTER_MOLD_LOCAL_HOST_PROFILE_CACHE_MS;
+  process.env.MASTER_MOLD_LOCAL_HOST_PROFILE_CACHE_MS = "5000";
+  resetLocalHostProfileCache();
+  try {
+    captureLocalHostProfileCached({ workspace_root: path.normalize(fakeWorkspace) }, { capture: () => sample });
+    for (const fabric of [null, buildImplicitLocalWorkerFabric(local)]) {
+      const storage = { getWorkerFabricState: () => fabric, getAutonomyMaintainState: () => null };
+      const [host] = resolveEffectiveWorkerFabric(storage, options).hosts;
+      assert.equal(host.telemetry.health_state, "degraded");
+      assert.equal(host.metadata.local_execution_profile.memory_pressure, "warning");
+      assert.equal(host.metadata.local_execution_profile.swapouts_quiet_verified, false);
+    }
+  } finally {
+    resetLocalHostProfileCache();
+    if (previousTtl === undefined) delete process.env.MASTER_MOLD_LOCAL_HOST_PROFILE_CACHE_MS;
+    else process.env.MASTER_MOLD_LOCAL_HOST_PROFILE_CACHE_MS = previousTtl;
+  }
+});
 
 test("worker fabric health does not keep stale healthy hosts alive without heartbeat proof", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-fabric-heartbeat-"));

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { summarizeDesktopControlState } from "../desktop_control_plane.js";
 import { summarizePatientZeroState } from "../patient_zero_plane.js";
 import { buildOfficeGuiSnapshot } from "../office_gui_snapshot.js";
+import { compactOfficeSnapshot } from "../office_snapshot_compact.js";
 import {
   type AgentSessionRecord,
   type KernelSignalOverviewRecord,
@@ -61,6 +62,8 @@ type RuntimeWorkersPayload = {
 };
 
 export const officeSnapshotSchema = z.object({
+  response_mode: z.enum(["full", "compact"]).optional(),
+  max_response_bytes: z.number().int().min(2048).max(65536).optional(),
   thread_id: z.string().min(1).optional(),
   turn_limit: z.number().int().min(1).max(30).default(12),
   task_limit: z.number().int().min(1).max(64).default(24),
@@ -1403,7 +1406,11 @@ function buildRecentRouterSuppressionDecisions(events: RuntimeEventRecord[], par
   return entries;
 }
 
-export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof officeSnapshotSchema>) {
+export function computeOfficeSnapshot(
+  storage: Storage,
+  input: z.infer<typeof officeSnapshotSchema>,
+  compactAgentRead = false
+) {
   const threadId = input.thread_id?.trim() || "ring-leader-main";
   const errors: string[] = [];
   const safe = <T>(label: string, fallback: () => T, read: () => T) => {
@@ -1415,9 +1422,6 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
     }
   };
 
-  const workboard = safe<WorkboardPayload>("workboard", () => trichatWorkboard(storage, { thread_id: threadId, limit: 1 }), () =>
-    trichatWorkboard(storage, { thread_id: threadId, limit: input.turn_limit })
-  );
   const taskSummaryPayload = safe<TaskSummaryPayload>("task_summary", () => taskSummary(storage, { running_limit: 8 }), () =>
     taskSummary(storage, { running_limit: Math.max(4, Math.min(24, input.task_limit)) })
   );
@@ -1434,6 +1438,110 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
     "task_completed",
     () => ({ status_filter: "completed", count: 0, tasks: [] as TaskRecord[] }),
     () => taskList(storage, { status: "completed", limit: Math.max(4, Math.min(24, input.task_limit)) })
+  );
+  const tmuxState = safe("tmux", () => null, () => storage.getTriChatTmuxControllerState());
+  const tmux = {
+    generated_at: new Date().toISOString(),
+    action: "status_cached",
+    session_active: Boolean(tmuxState?.enabled),
+    state: tmuxState ?? { enabled: false, tasks: [] },
+    dashboard: summarizeTmuxDashboard(tmuxState),
+  };
+  const runtimeWorkers = input.include_runtime_workers
+    ? safe<RuntimeWorkersPayload>("runtime_workers", () => ({
+        count: 0,
+        sessions: [] as RuntimeWorkerSessionRecord[],
+        summary: {
+          session_count: 0,
+          active_count: 0,
+          counts: {},
+          latest_session: null,
+        },
+      } as RuntimeWorkersPayload), () =>
+        summarizeRuntimeWorkers(storage, input.runtime_worker_limit)
+      )
+    : {};
+  const signalOverview = safe<KernelSignalOverviewRecord>(
+    "signal_overview",
+    () => emptyKernelSignalOverview(),
+    () =>
+      readOfficeSignalOverview(storage, {
+        include_kernel: input.include_kernel,
+        kernel_event_limit: 12,
+        router_suppression_limit: 40,
+        federation_warning_limit: 50,
+      })
+  );
+  const operatorBriefPayload = safe<OperatorBriefPayload>(
+    "operator_brief",
+    () => ({
+      generated_at: new Date().toISOString(),
+      thread_id: threadId,
+      current_objective: null,
+      goal: null,
+      plan: null,
+      step: null,
+      task: null,
+      ring_leader_session: null,
+      runtime_worker_session: null,
+      delegation_brief: {
+        delegate_agent_id: null,
+        task_objective: null,
+        success_criteria: [],
+        evidence_requirements: [],
+        rollback_notes: [],
+      },
+      compile_brief_artifact: null,
+      runtime_brief_markdown: null,
+      execution_backlog: [],
+      kernel: null,
+      brief_markdown: "# Operator Brief\n\nNo active operator brief available.",
+      source: "operator.brief",
+    } as unknown as OperatorBriefPayload),
+    () =>
+      operatorBrief(storage, {
+        thread_id: threadId,
+        include_kernel: false,
+        include_runtime_brief: false,
+        include_compile_brief: !compactAgentRead,
+        compact: true,
+      }, { signal_overview: signalOverview })
+  );
+  const autonomyMaintain = safe("autonomy_maintain", () => summarizeAutonomyMaintainState(storage), () =>
+    summarizeAutonomyMaintainState(storage)
+  );
+  const autonomyMaintainState = asRecord(autonomyMaintain.state);
+  const taskBoard = buildTaskBoardSnapshot({
+    storage,
+    taskSummaryPayload,
+    taskRunning,
+    taskPending,
+    taskFailed,
+    taskCompleted,
+  });
+  const agentState = {
+    thread_id: threadId,
+    source: "office.snapshot",
+    errors,
+    task_summary: taskSummaryPayload,
+    task_board: taskBoard,
+    tmux,
+    autonomy_maintain: autonomyMaintain,
+    operator_brief: operatorBriefPayload,
+    runtime_workers: runtimeWorkers,
+  };
+  if (compactAgentRead) {
+    return {
+      ...agentState,
+      generated_at: new Date().toISOString(),
+      provider_bridge: {
+        diagnostics: { ...buildPersistedProviderBridgeDiagnostics(autonomyMaintainState), source: "autonomy.maintain" },
+      },
+      federation: buildFederationPayload(signalOverview, {}),
+    };
+  }
+  const workboard = safe<WorkboardPayload>("workboard", () => trichatWorkboard(storage, { thread_id: threadId, limit: 1 }), () =>
+    trichatWorkboard(storage, { thread_id: threadId, limit: input.turn_limit })
   );
   const agentSessions = safe<AgentSessionListPayload>("agent_sessions", () => ({
     status_filter: null,
@@ -1501,14 +1609,6 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
   }), () =>
     buildRosterPayload(workboard, agentSessions, learning, autopilot)
   );
-  const tmuxState = safe("tmux", () => null, () => storage.getTriChatTmuxControllerState());
-  const tmux = {
-    generated_at: new Date().toISOString(),
-    action: "status_cached",
-    session_active: Boolean(tmuxState?.enabled),
-    state: tmuxState ?? { enabled: false, tasks: [] },
-    dashboard: summarizeTmuxDashboard(tmuxState),
-  };
   const adapter = input.include_adapter
     ? safe<AdapterPayload>("adapter", () => ({
         generated_at: new Date().toISOString(),
@@ -1558,70 +1658,6 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
   }), () =>
     trichatSummary(storage, { busiest_limit: 6 })
   );
-  const runtimeWorkers = input.include_runtime_workers
-    ? safe<RuntimeWorkersPayload>("runtime_workers", () => ({
-        count: 0,
-        sessions: [] as RuntimeWorkerSessionRecord[],
-        summary: {
-          session_count: 0,
-          active_count: 0,
-          counts: {},
-          latest_session: null,
-        },
-      } as RuntimeWorkersPayload), () =>
-        summarizeRuntimeWorkers(storage, input.runtime_worker_limit)
-      )
-    : {};
-  const signalOverview = safe<KernelSignalOverviewRecord>(
-    "signal_overview",
-    () => emptyKernelSignalOverview(),
-    () =>
-      readOfficeSignalOverview(storage, {
-        include_kernel: input.include_kernel,
-        kernel_event_limit: 12,
-        router_suppression_limit: 40,
-        federation_warning_limit: 50,
-      })
-  );
-  const operatorBriefPayload = safe<OperatorBriefPayload>(
-    "operator_brief",
-    () => ({
-      generated_at: new Date().toISOString(),
-      thread_id: threadId,
-      current_objective: null,
-      goal: null,
-      plan: null,
-      step: null,
-      task: null,
-      ring_leader_session: null,
-      runtime_worker_session: null,
-      delegation_brief: {
-        delegate_agent_id: null,
-        task_objective: null,
-        success_criteria: [],
-        evidence_requirements: [],
-        rollback_notes: [],
-      },
-      compile_brief_artifact: null,
-      runtime_brief_markdown: null,
-      execution_backlog: [],
-      kernel: null,
-      brief_markdown: "# Operator Brief\n\nNo active operator brief available.",
-      source: "operator.brief",
-    } as unknown as OperatorBriefPayload),
-    () =>
-      operatorBrief(storage, {
-        thread_id: threadId,
-        include_kernel: false,
-        include_runtime_brief: false,
-        include_compile_brief: true,
-        compact: true,
-      }, { signal_overview: signalOverview })
-  );
-  const autonomyMaintain = safe("autonomy_maintain", () => summarizeAutonomyMaintainState(storage), () =>
-    summarizeAutonomyMaintainState(storage)
-  );
-  const autonomyMaintainState = asRecord(autonomyMaintain.state);
   const selectedProviderBridgeDiagnostics = safe(
     "provider_bridge_diagnostics",
     () => buildPersistedProviderBridgeDiagnostics(autonomyMaintainState),
@@ -1707,27 +1743,15 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
     patientZero,
     privilegedAccess,
   });
-  const taskBoard = buildTaskBoardSnapshot({
-    storage,
-    taskSummaryPayload,
-    taskRunning,
-    taskPending,
-    taskFailed,
-    taskCompleted,
-  });
   return {
+    ...agentState,
     generated_at: new Date().toISOString(),
-    thread_id: threadId,
-    errors,
     roster,
     workboard,
-    tmux,
-    task_summary: taskSummaryPayload,
     task_running: taskRunning,
     task_pending: taskPending,
     task_failed: taskFailed,
     task_completed: taskCompleted,
-    task_board: taskBoard,
     agent_sessions: agentSessions,
     adapter,
     bus_tail: busTail,
@@ -1735,9 +1759,6 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
     kernel,
     learning,
     autopilot,
-    autonomy_maintain: autonomyMaintain,
-    runtime_workers: runtimeWorkers,
-    operator_brief: operatorBriefPayload,
     provider_bridge: {
       ...providerBridge,
       onboarding: providerBridgeOnboarding,
@@ -1751,11 +1772,10 @@ export function computeOfficeSnapshot(storage: Storage, input: z.infer<typeof of
     federation,
     workbench,
     router_suppression_decisions: routerSuppressionDecisions,
-    source: "office.snapshot",
   };
 }
 
-export function officeSnapshot(storage: Storage, input: z.infer<typeof officeSnapshotSchema>) {
+function officeSnapshotFull(storage: Storage, input: z.infer<typeof officeSnapshotSchema>) {
   const threadId = input.thread_id?.trim() || OFFICE_SNAPSHOT_DEFAULT_THREAD_ID;
   const warmCacheState = storage.getWarmCacheState();
   if (isDefaultOfficeSnapshotRequest(input)) {
@@ -1880,6 +1900,28 @@ export function officeSnapshot(storage: Storage, input: z.infer<typeof officeSna
       duration_ms: null,
     },
   };
+}
+
+export function officeSnapshot(storage: Storage, input: z.infer<typeof officeSnapshotSchema>): Record<string, unknown> {
+  const compactAgentRead =
+    input.response_mode === "compact" &&
+    input.include_kernel === false &&
+    input.include_learning === false &&
+    input.include_adapter === false &&
+    input.include_bus === false &&
+    String(input.metadata?.source ?? "").trim().toLowerCase() !== "http.live";
+  if (compactAgentRead) {
+    const snapshot = computeOfficeSnapshot(storage, input, true);
+    return compactOfficeSnapshot(
+      { ...snapshot, cache: { hit: false, key: null, warmed_at: null, duration_ms: null } },
+      input.max_response_bytes,
+      false
+    );
+  }
+  const snapshot = officeSnapshotFull(storage, input);
+  return input.response_mode === "compact"
+    ? compactOfficeSnapshot(snapshot, input.max_response_bytes)
+    : snapshot;
 }
 
 export function officeRealtimeSnapshot(storage: Storage, input: { thread_id?: string; theme: string }) {

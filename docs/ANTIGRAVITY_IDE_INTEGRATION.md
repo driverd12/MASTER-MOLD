@@ -1,6 +1,8 @@
 # Antigravity IDE Integration Guide
 
-This guide details how the Antigravity IDE connects to the MASTER-MOLD local MCP server. The integration was established securely over HTTP without disrupting the running local daemon.
+This guide describes the existing local Antigravity client profile for the
+shared MASTER-MOLD MCP service. Verify the current IDE connection and service
+responses before treating the integration as ready.
 
 ## Transport & Client Profile
 
@@ -8,45 +10,42 @@ This guide details how the Antigravity IDE connects to the MASTER-MOLD local MCP
 - **Endpoint:** `http://127.0.0.1:8787/`
 - **Config Location:** `~/.antigravity/mcp.json`
 
-Because the IDE runs on the same workstation as the control plane daemon, we configured it to share the persistent HTTP runtime alongside Cursor, Gemini CLI, and Claude CLI. This ensures the IDE acts as another valid client bridging to the durable SQLite task board (`hub.sqlite`).
+The IDE uses the existing persistent HTTP runtime and durable SQLite task board
+(`hub.sqlite`). Preserve this connection when changing model-provider settings;
+do not start a second MASTER-MOLD server for the IDE.
+
+Antigravity is an inbound MCP client. This repository does not provide an
+Antigravity outbound model adapter, and the IDE connection does not establish
+Gemini CLI or hosted model readiness. Gemini API/Vertex/LiteLLM integration is
+retired by default and is not a prerequisite for this connection. Local
+Gemma/Ollama models are independent as well.
 
 ## Validating Server Readiness
 
-The following commands can be executed against the running HTTP server to confirm readiness without stopping the daemon:
+Use bounded reads through the existing authenticated connection:
 
-### 1. Tool Inventory (`health.tools`)
-Confirms that the HTTP endpoint can resolve available capabilities.
-```bash
-# Output from our integration check:
-{
-  "ok": true,
-  "tool_count": 181
-}
-```
+1. Check the service's `/ready` response and inspect its `ready` and `attention`
+   fields. An HTTP success code alone does not establish readiness.
+2. Discover the current MCP tool list, then call `health.tools` from the IDE.
+   Verify the returned capabilities rather than relying on a fixed historical
+   tool count.
+3. Call `operator.brief` and a bounded `office.snapshot` using the chat's own
+   office thread. Check the returned objective, task counts, and errors; a
+   global fallback objective may belong to another chat.
+4. Distinguish service readiness, a successful IDE tool call, and any separately
+   requested executor acceptance. Record each observation with its scope.
 
-### 2. Provider Bridges (`provider.bridge`)
-Verifies that all external clients are wired correctly:
-```bash
-npm run providers:status
-```
-*Result:* Local clients (`gemini-cli`, `claude-cli`, `cursor`) show `connected` and `ready: true`.
-
-### 3. Agent Proxy (`health.litellm_proxy`)
-Ensures the LiteLLM traffic proxy is alive for local/hosted inference.
-```bash
-{
-  "status": "degraded",
-  "endpoint": "http://127.0.0.1:4000",
-  "healthy_count": 38,
-  "unhealthy_count": 15,
-  "service_healthy": true
-}
-```
-*(Note: "degraded" is normal for the proxy if some remote regions are rate-limited. Routing remains functional.)*
+`provider.bridge` describes the clients supported by that tool; its Gemini CLI
+or other provider status is not evidence of Antigravity connectivity. There is
+no required LiteLLM health check for this IDE. An explicitly requested legacy
+gateway operation has its own opt-in and acceptance checks in the
+[legacy framework guide](./GEMINI_VERTEX_LITELLM.md).
 
 ## IDE Configuration Setup
 
-The Antigravity IDE uses the following minimal payload, placed at `~/.antigravity/mcp.json`:
+The existing local profile at `~/.antigravity/mcp.json` uses this shape. Preserve
+other client settings when maintaining it, and verify the configuration format
+supported by the installed IDE before replacing a profile:
 
 ```json
 {
@@ -59,11 +58,18 @@ The Antigravity IDE uses the following minimal payload, placed at `~/.antigravit
 }
 ```
 
-This token must match `MCP_HTTP_BEARER_TOKEN` in the repository `.env` file. The server enforces matching origins to prevent unapproved external requests.
+The token must match `MCP_HTTP_BEARER_TOKEN` used by the shared service, and the
+request origin must be allowed by the server. Keep the actual token in local
+configuration; do not copy it into committed files or diagnostic output.
 
 ## Workflow Integration
 
-Once connected, you can interact with the IDE just like other IDEs. Following the rules in `AGENTS.md`:
-1. Use `operator.brief` to query your immediate bounded objective.
-2. Route any new work requests down through `autonomy.ide_ingress` (never invent a separate shell loop).
-3. Read kernel status through `kernel.summary` to understand queue pressure and available rosters.
+Follow `AGENTS.md` for scoped SYNAPSE-S2 recall, MASTER-MOLD brief and office
+reads, durable objective registration, and verified outcome capture. Reuse the
+same chat-scoped session and office-thread identity. When the IDE owns execution,
+register through `autonomy.ide_ingress` in stage/recording mode with bootstrap,
+autorun, ring-leader autostart, and TriChat dispatch disabled.
+
+Use `kernel.summary` when queue pressure or executor state is relevant; keep
+that observation separate from the IDE transport check. Do not enable a model
+gateway or route new work merely to make a health display appear ready.

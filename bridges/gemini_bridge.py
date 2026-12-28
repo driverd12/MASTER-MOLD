@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TriChat adapter bridge for Gemini CLI or direct API access."""
+"""Gemini CLI bridge; legacy direct API access requires explicit operator opt-in."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+from pathlib import Path
 
 from bridge_common import (
     BridgeContext,
@@ -62,6 +63,11 @@ def main() -> int:
 
 def run_gemini(context: BridgeContext):
     mode = str(os.environ.get("TRICHAT_GEMINI_MODE") or "auto").strip().lower()
+    if not gemini_api_enabled():
+        if mode == "api":
+            raise RuntimeError("Gemini API/Vertex gateway is retired; use the IDE/CLI integration.")
+        # Keys left in the environment must not silently restore API fallback.
+        return run_gemini_cli(context)
     api_key = resolve_gemini_api_key()
     cli_error: RuntimeError | None = None
 
@@ -93,7 +99,37 @@ def resolve_gemini_api_key() -> str:
     return str(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
 
 
+def gemini_api_enabled() -> bool:
+    return str(os.environ.get("TRICHAT_GEMINI_API_ENABLED") or "").strip() == "1"
+
+
+def require_non_api_cli_configuration(context: BridgeContext) -> None:
+    """Do not let an inherited legacy API selector bypass the retired fallback."""
+    legacy_keys = (
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_VERTEX_BASE_URL", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION", "TRICHAT_GEMINI_PROXY_ENDPOINT",
+    )
+    if any(str(os.environ.get(key) or "").strip() for key in legacy_keys) or str(
+        os.environ.get("GOOGLE_GENAI_USE_VERTEXAI") or ""
+    ).strip().lower() in {"1", "true", "yes"}:
+        raise RuntimeError("Gemini API/Vertex gateway is retired; inherited legacy API settings must be removed before CLI execution.")
+    for root in {Path.home(), context.workspace}:
+        settings_path = root / ".gemini" / "settings.json"
+        if not settings_path.is_file():
+            continue
+        try:
+            settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            selected = settings.get("security", {}).get("auth", {}).get("selectedType") or settings.get("selectedAuthType")
+        except (OSError, ValueError, AttributeError) as error:
+            raise RuntimeError("Cannot verify Gemini CLI authentication settings before execution.") from error
+        if str(selected or "").lower() in {"vertex-ai", "gemini-api-key", "api-key"}:
+            raise RuntimeError("Gemini CLI is configured for retired API/Vertex authentication; use the independent IDE or browser-login CLI integration.")
+
+
 def run_gemini_cli(context: BridgeContext):
+    if not gemini_api_enabled():
+        require_non_api_cli_configuration(context)
     executable = str(os.environ.get("TRICHAT_GEMINI_EXECUTABLE") or "gemini").strip() or "gemini"
     args = shlex.split(str(os.environ.get("TRICHAT_GEMINI_ARGS") or "-p"))
     workspace_flag = str(os.environ.get("TRICHAT_GEMINI_WORKSPACE_FLAG") or "").strip()
@@ -110,6 +146,8 @@ def run_gemini_cli(context: BridgeContext):
 
 
 def run_gemini_api(context: BridgeContext, *, api_key: str):
+    if not gemini_api_enabled():
+        raise RuntimeError("Gemini API/Vertex gateway is retired; use the IDE/CLI integration.")
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY is not set")
     model = str(os.environ.get("TRICHAT_GEMINI_MODEL") or "gemini-2.0-flash").strip() or "gemini-2.0-flash"

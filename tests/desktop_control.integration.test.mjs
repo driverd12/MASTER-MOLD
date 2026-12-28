@@ -5,8 +5,40 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Storage } from "../dist/storage.js";
+import { desktopControl } from "../dist/tools/desktop_control.js";
 
 const REPO_ROOT = process.cwd();
+
+test("Mac heartbeat observes changed executable permissions and excludes directories", { skip: process.platform !== "darwin" }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desktop-path-"));
+  const oldPath = process.env.PATH;
+  try {
+    const storage = new Storage(path.join(root, "fixture.sqlite"));
+    storage.init();
+    const program = path.join(root, "pbcopy");
+    fs.writeFileSync(program, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    fs.symlinkSync(program, path.join(root, "pbpaste"));
+    fs.mkdirSync(path.join(root, "open"));
+    process.env.PATH = root;
+    const heartbeat = (id) => desktopControl(storage, {
+      action: "heartbeat", mutation: { idempotency_key: id, side_effect_fingerprint: id },
+    });
+    const first = (await heartbeat("probe-first")).state.capability_probe;
+    assert.equal(first.pbcopy, true);
+    assert.equal(first.pbpaste, true);
+    assert.equal(first.open, false);
+    assert.equal(first.osascript, false);
+    fs.chmodSync(program, 0o600);
+    const second = (await heartbeat("probe-second")).state.capability_probe;
+    assert.equal(second.pbcopy, false);
+    assert.equal(second.pbpaste, false);
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("desktop control tools persist host-control state and surface dry-run machine actions", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-desktop-control-"));
@@ -60,9 +92,11 @@ test("desktop control tools persist host-control state and surface dry-run machi
       action: "screenshot",
       mutation: nextMutation("desktop-control", "desktop.observe.screenshot", () => mutationCounter++),
       filename: "test-capture",
+      region: { x: -100, y: 12, width: 99, height: 75 },
     });
     assert.equal(screenshot.observation.dry_run, true);
     assert.match(screenshot.observation.output_path, /test-capture\.png$/);
+    assert.deepEqual(screenshot.observation.region, { x: -100, y: 12, width: 99, height: 75 });
     assert.equal(typeof screenshot.state.last_screenshot_at, "string");
 
     const act = await callTool(client, "desktop.act", {
@@ -261,7 +295,7 @@ test("desktop.context captures approved remote host Chronicle context with host 
     sshPath,
     `#!/bin/sh
 cat <<'JSON'
-{"ok":true,"status":"available","source":"chronicle","generated_at":"2026-04-21T15:00:00.000Z","current_utc":"2026-04-21T15:00:00.000Z","freshness_seconds":1.25,"latest_frame_path":"/tmp/chronicle/screen_recording/remote-display-main-latest.jpg","displays":[{"display_id":"main","latest_frame_path":"/tmp/chronicle/screen_recording/remote-display-main-latest.jpg","freshness_seconds":1.25,"stale":false}],"ocr_hits":[{"display_id":"main","text_excerpt":"Remote Agent Office Hosts panel"}],"ocr_note":"OCR hits are noisy triage hints only; use app/file/connectors for authoritative extraction.","host":{"hostname":"Dans-MBP.local","repo_root":"/remote/master-mold"}}
+{"ok":true,"status":"available","source":"chronicle","generated_at":"2026-04-21T15:00:00.000Z","current_utc":"2026-04-21T15:00:00.000Z","freshness_seconds":1.25,"latest_frame_path":"/tmp/chronicle/screen_recording/remote-display-main-latest.jpg","displays":[{"display_id":"main","latest_frame_path":"/tmp/chronicle/screen_recording/remote-display-main-latest.jpg","freshness_seconds":1.25,"stale":false}],"ocr_hits":[{"display_id":"main","text_excerpt":"Remote Agent Office Hosts panel"}],"ocr_note":"OCR hits are noisy triage hints only; use app/file/connectors for authoritative extraction.","host":{"hostname":"Coordinator.local","repo_root":"/remote/master-mold"}}
 JSON
 `
   );
@@ -282,15 +316,15 @@ JSON
       action: "stage_remote_host",
       mutation: nextMutation("desktop-context-remote", "worker.fabric.stage", () => mutationCounter++),
       remote_host: {
-        host_id: "dans-mbp",
+        host_id: "coordinator",
         display_name: "Dan's MacBook Pro",
-        hostname: "Dans-MBP.local",
-        ip_address: "10.1.2.76",
-        ssh_user: "dan.driver",
+        hostname: "Coordinator.local",
+        ip_address: "192.0.2.31",
+        ssh_user: "operator",
         workspace_root: "/remote/master-mold",
         agent_runtime: "claude",
         model_label: "Claude Opus",
-        allowed_addresses: ["10.1.2.76"],
+        allowed_addresses: ["192.0.2.31"],
         capabilities: { desktop_context: true },
         approve: true,
       },
@@ -298,15 +332,15 @@ JSON
 
     const context = await callTool(client, "desktop.context", {
       action: "latest",
-      host_id: "dans-mbp",
+      host_id: "coordinator",
       query: "Hosts panel",
       requesting_host_id: "local",
       requesting_remote_address: "127.0.0.1",
     });
     assert.equal(context.status, "available");
     assert.equal(context.source, "chronicle");
-    assert.equal(context.captured_from_host_id, "dans-mbp");
-    assert.equal(context.captured_hostname, "Dans-MBP.local");
+    assert.equal(context.captured_from_host_id, "coordinator");
+    assert.equal(context.captured_hostname, "Coordinator.local");
     assert.equal(context.captured_agent_runtime, "claude");
     assert.equal(context.captured_model_label, "Claude Opus");
     assert.equal(context.requesting_host_id, "local");
@@ -314,7 +348,7 @@ JSON
     assert.equal(context.ocr_hits.length, 1);
 
     const kernel = await callTool(client, "kernel.summary", {});
-    const remoteHost = kernel.worker_fabric.hosts.find((host) => host.host_id === "dans-mbp");
+    const remoteHost = kernel.worker_fabric.hosts.find((host) => host.host_id === "coordinator");
     assert.equal(remoteHost.desktop_context.status, "available");
     assert.equal(remoteHost.desktop_context.source, "chronicle");
   } finally {
@@ -355,7 +389,7 @@ exit 255
       remote_host: {
         host_id: "many-host",
         hostname: "ManyHost.local",
-        ssh_destination: "dan.driver@ManyHost.local",
+        ssh_destination: "operator@ManyHost.local",
         workspace_root: "/remote/master-mold",
         agent_runtime: "claude",
         model_label: "Claude Opus",
@@ -423,7 +457,7 @@ esac
       remote_host: {
         host_id: "many-host",
         hostname: "ManyHost.local",
-        ssh_destination: "dan.driver@ManyHost.local",
+        ssh_destination: "operator@ManyHost.local",
         workspace_root: "/remote/master-mold",
         capabilities: { desktop_context: true },
         approve: true,

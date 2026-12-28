@@ -4,6 +4,12 @@
 
 `MASTER-MOLD` is a local-first Model Context Protocol runtime that gives multiple AI clients one shared system instead of a pile of disconnected chat tabs. It combines a shared MCP control plane, durable memory and state, orchestration, office/operator surfaces, local-first model routing, and optional local host-control lanes.
 
+### GitHub source snapshot
+
+The December 2026 snapshot includes [M4 offload and recovery](docs/M4_OFFLOAD.md), [worker health and resource sampling](docs/M4_FABRIC.md) and launcher support for paths with spaces.
+
+Start with the [setup guide](docs/SETUP.md) and a new local database. Configure your own hostnames, users and paths before enabling remote workers. The examples use placeholder identities. Runtime dumps, local permissions and site records are excluded.
+
 If you need to present this repo quickly, read sections `1` through `15` in order. Sections `4` through `11` are the architecture and mode wireframes; the rest of the README is setup, commands, and deeper operator detail.
 
 ## 60-Second Pitch
@@ -233,6 +239,7 @@ What that means for the main operator lanes:
 - Codex: connects into the same MCP runtime and can also be targeted through bridge-backed orchestration paths
 - visible Claude Code in Terminal: the visible terminal lane is real on this repo, but durable execution should still go through the MCP ingress path rather than staying as chat-only terminal history
 - Cursor: works best here as an MCP client and local-model-facing IDE, with local backend selection staying durable in `MASTER-MOLD` instead of disappearing into editor state
+- [Fast decisions for local agents](docs/FAST_AGENT_DECISIONS.md) covers local task classification, SYNAPSE recall guidance, and optional TypeSafe Jev advice.
 - local Ollama and MLX: the repo supports local-first routing through `model.router`; local backends should be the first-pass lane before hosted escalation
 - office and control-plane surfaces: `/office/`, `/office/api/bootstrap`, `/office/api/action-status`, `office.snapshot`, and `operator.brief` exist to keep the operator in the loop
 - durable state: SQLite, artifacts, runs, events, memory, cache, and related records are the long-lived system of record
@@ -513,6 +520,8 @@ Use this README as the guided operator story. Use the docs below for source deta
 
 - [Documentation Index](./docs/README.md)
 - [Quick Setup](./docs/SETUP.md)
+- [Two-M4 advisory worker and receipt recovery](./docs/M4_OFFLOAD.md)
+- [Mac Studio offload and receipt recovery](./docs/STUDIO_OFFLOAD.md)
 - [System Interconnects](./docs/SYSTEM_INTERCONNECTS.md)
 - [IDE + Agent Setup Guide](./docs/IDE_AGENT_SETUP.md)
 - [Antigravity IDE Integration Guide](./docs/ANTIGRAVITY_IDE_INTEGRATION.md)
@@ -731,10 +740,11 @@ Key variables:
 - `TRICHAT_GEMINI_EXECUTABLE` / `TRICHAT_GEMINI_ARGS` provider CLI override
 - `TRICHAT_CLAUDE_EXECUTABLE` / `TRICHAT_CLAUDE_ARGS` provider CLI override
 - `TRICHAT_CODEX_EXECUTABLE` / `TRICHAT_CURSOR_EXECUTABLE` override the provider binary inside the wrapper
-- `TRICHAT_GEMINI_MODE` select `auto`, `cli`, or `api`
-- `TRICHAT_GEMINI_MODEL` override Gemini model (`gemini-2.5-flash` default)
-- `TRICHAT_GEMINI_PROXY_ENDPOINT` override the local LiteLLM proxy endpoint; default `http://127.0.0.1:4000`
-- `TRICHAT_LITELLM_CONFIG_PATH` override the local proxy config path; default `~/.gemini/proxy/config.yaml`
+- `TRICHAT_GEMINI_API_ENABLED=1` explicitly opts the current process into the legacy Gemini API/Vertex/LiteLLM lane; it is retired by default
+- `TRICHAT_GEMINI_MODE` selects `auto`, `cli`, or `api`; without the explicit legacy opt-in, `auto` uses only the CLI and `api` refuses to run
+- `TRICHAT_GEMINI_MODEL` optionally overrides the Gemini model
+- `TRICHAT_GEMINI_PROXY_ENDPOINT` configures the legacy LiteLLM endpoint after opt-in; its default is `http://127.0.0.1:4000`
+- `TRICHAT_LITELLM_CONFIG_PATH` configures the legacy proxy config path after opt-in; its default is `~/.gemini/proxy/config.yaml`
 - `TRICHAT_IMPRINT_MODEL` / `TRICHAT_OLLAMA_URL` control the local imprint lane
 - `TRICHAT_LOCAL_INFERENCE_PROVIDER` selects `auto`, `ollama`, or `mlx` for the local bridge lane
 - `TRICHAT_MLX_PYTHON` / `TRICHAT_MLX_MODEL` / `TRICHAT_MLX_ENDPOINT` define the optional Metal-backed MLX lane
@@ -744,16 +754,18 @@ Key variables:
 - `TRICHAT_MLX_SERVER_ENABLED=1` enables a managed local `mlx_lm.server` launch agent; leave it `0` to keep MLX installed but not auto-served
 - `TRICHAT_BRIDGE_TIMEOUT_SECONDS` bound per-bridge request time
 - `TRICHAT_BRIDGE_MAX_RETRIES` / `TRICHAT_BRIDGE_RETRY_BASE_MS` control wrapper-level transient retry behavior
-- `GOOGLE_APPLICATION_CREDENTIALS` / Google ADC enable keyless Vertex AI access for the local Gemini proxy; `GEMINI_API_KEY` or `GOOGLE_API_KEY` remain direct API fallback only
+- `GOOGLE_APPLICATION_CREDENTIALS` / Google ADC supply credentials for an explicitly enabled legacy Vertex lane; `GEMINI_API_KEY` or `GOOGLE_API_KEY` supply credentials for an explicitly enabled direct API lane. Credentials and endpoint variables alone do not enable either lane.
 
 The runtime now quarantines non-SQLite/corrupted artifacts into `corrupt/` before recovery attempts so startup failures do not silently overwrite evidence.
 
-Gemini/Gemma proxy infrastructure:
+Gemini, Antigravity, and local Gemma:
 
-- Gemini CLI and MASTER-MOLD route Gemini models through a local LiteLLM proxy at `http://127.0.0.1:4000`. The proxy is persistent under macOS launchd and uses the operator's own Google ADC/browser OAuth credentials, not committed API keys.
-- The local proxy config is `~/.gemini/proxy/config.yaml`; keep that file and `~/.config/gcloud/application_default_credentials.json` outside the repo.
-- Health check: `curl -s http://127.0.0.1:4000/health | python3 -m json.tool`
-- `health.litellm_proxy`, `provider.bridge`, `kernel.summary`, and `office.snapshot` expose proxy health, region counts, and `gemma-local` Ollama availability. The router bootstrap helper is `node scripts/litellm_router_bootstrap.mjs --apply`.
+- Antigravity is an inbound MCP client of the authenticated shared MASTER-MOLD HTTP endpoint at `http://127.0.0.1:8787/`. Its IDE connection does not require a Gemini API key, Vertex ADC, or LiteLLM proxy. See the [Antigravity integration guide](./docs/ANTIGRAVITY_IDE_INTEGRATION.md) for the existing local client profile and acceptance checks.
+- The Gemini CLI bridge remains available independently. By default a CLI failure stays a CLI failure; MASTER-MOLD does not fall back to a hosted Gemini API because a key happens to be present. An IDE connection does not establish an outbound Gemini bridge or provider readiness.
+- Before default CLI dispatch, the bridge refuses inherited API keys/Vertex selectors and known saved Vertex/API authentication settings. It leaves the parent environment and user files unchanged. This guard does not sandbox arbitrary custom executables or every configuration mechanism supported by the installed CLI.
+- Gemini API/Vertex/LiteLLM integration is retired by default. Normal health and office summaries do not require or probe that gateway. The [legacy framework guide](./docs/GEMINI_VERTEX_LITELLM.md) documents the explicit `TRICHAT_GEMINI_API_ENABLED=1` opt-in and its separate validation requirements.
+- Legacy proxy health audits can contact configured cloud models and consume provider quota. Run those checks only as part of an intended legacy-lane operation. Keep local proxy configuration, project identities, ADC JSON, and API credentials outside the repository.
+- `gemma-local` uses Ollama at `http://127.0.0.1:11434` independently of the retired gateway. Preserve its local backends and unrelated provider routes when retiring legacy Gemini entries.
 
 Local Metal setup:
 
@@ -901,6 +913,19 @@ npm run trichat:soak:gate -- --hours 1 --interval-seconds 60
 ```
 
 Background upkeep is real, not advisory: launchd keepalive drives `autonomy.maintain`, which keeps the control plane ready, keeps `goal.autorun_daemon` alive, refreshes bounded learning visibility, maintains tmux worker lanes, and runs the default eval suite only when it is due. When the MCP HTTP lane is still coming back after a restart, the keepalive runner now exits temporary-failure so launchd retries the upkeep lane immediately instead of waiting for the next timer slot.
+
+On macOS, the Agent Office GUI `watch` action respects an explicit disabled
+override for `gui/<uid>/com.master-mold.mcp.server`. It does not bootstrap,
+enable, kickstart or spawn a detached replacement while that job is disabled.
+It rechecks before recovery and after readiness waits. An unreadable or malformed
+`launchctl print-disabled` result also blocks automatic recovery until the state
+can be established; valid absent or false overrides retain normal recovery.
+Remote targets never cause local service controls. Explicit `open`/`start`
+commands retain their manual activation behavior, so do not invoke them during
+a maintenance hold. Updating this script requires restarting the existing GUI
+watcher to load it; the HTTP backend does not need a restart for this change.
+For controlled backend maintenance, quiesce the watcher first: a launch action
+already issued can race a later OS-level disable.
 
 Extended validation flows, tmux dry-run examples, legacy env vars, and older compatibility-named autopilot examples now live in [TriChat Compatibility Reference](./docs/TRICHAT_COMPATIBILITY_REFERENCE.md).
 

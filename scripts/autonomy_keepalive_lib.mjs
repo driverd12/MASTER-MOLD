@@ -31,13 +31,8 @@ export function resolveKeepaliveTransport(env) {
   return String(env.MCP_HTTP_BEARER_TOKEN || "").trim() ? "http" : "stdio";
 }
 
-export function buildKeepaliveArgs({ env, now, pid }) {
+export function buildKeepaliveArgs({ env, now, pid, runtimeConfig }) {
   return {
-    action: "run",
-    mutation: {
-      idempotency_key: `autonomy-maintain-run-${now}-${pid}`,
-      side_effect_fingerprint: `autonomy-maintain-run-${now}-${pid}`,
-    },
     interval_seconds: parseIntValue(env.AUTONOMY_KEEPALIVE_INTERVAL_SECONDS, 120, 5, 3600),
     learning_review_interval_seconds: parseIntValue(
       env.AUTONOMY_LEARNING_REVIEW_INTERVAL_SECONDS,
@@ -47,15 +42,29 @@ export function buildKeepaliveArgs({ env, now, pid }) {
     ),
     eval_interval_seconds: parseIntValue(env.AUTONOMY_EVAL_INTERVAL_SECONDS, 21600, 300, 604800),
     bootstrap_run_immediately: parseBoolean(env.AUTONOMY_BOOTSTRAP_RUN_IMMEDIATELY, false),
-    autostart_ring_leader: parseBoolean(env.TRICHAT_RING_LEADER_AUTOSTART, true),
-    ensure_bootstrap: true,
-    start_goal_autorun_daemon: true,
-    maintain_tmux_controller: true,
+    autostart_ring_leader: false,
+    ensure_bootstrap: false,
+    start_goal_autorun_daemon: false,
+    maintain_tmux_controller: false,
+    start_runtime_workers: false,
+    run_task_recovery: false,
+    run_goal_hygiene: false,
+    start_task_auto_retry_daemon: false,
+    enable_self_drive: false,
+    run_optimizer_if_due: false,
     run_eval_if_due: true,
     eval_suite_id: "autonomy.control-plane",
     minimum_eval_score: 75,
     refresh_learning_summary: true,
     publish_runtime_event: true,
+    // The shared runtime owns the operator's settings. Never expand its scope
+    // with this runner's historical bootstrap/autorun defaults.
+    ...runtimeConfig,
+    action: "run",
+    mutation: {
+      idempotency_key: `autonomy-maintain-run-${now}-${pid}`,
+      side_effect_fingerprint: `autonomy-maintain-run-${now}-${pid}`,
+    },
     source_client: SOURCE_CLIENT,
   };
 }
@@ -173,9 +182,19 @@ export async function runAutonomyKeepaliveOnce({
 
   const release = typeof lock.release === "function" ? lock.release : () => {};
   try {
-    const args = buildKeepaliveArgs({ env, now, pid });
     let result;
     try {
+      const status = await Promise.resolve(callToolFn(repoRoot, {
+        tool: "autonomy.maintain", args: { action: "status", fast: true }, transport,
+      }));
+      const runtimeConfig = status?.runtime?.config;
+      if (!runtimeConfig || typeof runtimeConfig !== "object" || Array.isArray(runtimeConfig)) {
+        return { ok: false, retryable: true, exit_code: KEEPALIVE_TEMPFAIL_EXIT_CODE, reason: "maintenance_config_unavailable" };
+      }
+      if (status?.state?.enabled !== true) {
+        return { ok: true, skipped: true, reason: "maintenance_disabled", source_client: SOURCE_CLIENT };
+      }
+      const args = buildKeepaliveArgs({ env, now, pid, runtimeConfig });
       result = await Promise.resolve(
         callToolFn(repoRoot, {
           tool: "autonomy.maintain",

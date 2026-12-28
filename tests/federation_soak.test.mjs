@@ -14,8 +14,8 @@ test("sidecarStepAcceptedAllPeers requires accepted 202 sends for every configur
         json: {
           sends: [
             {
-              peer: "http://dans-mbp.local:8787",
-              target_peer: "http://dans-mbp.local:8787",
+              peer: "http://coordinator.local:8787",
+              target_peer: "http://coordinator.local:8787",
               ok: true,
               status: 202,
               response: { accepted: true },
@@ -23,7 +23,7 @@ test("sidecarStepAcceptedAllPeers requires accepted 202 sends for every configur
           ],
         },
       },
-      ["http://Dans-MBP.local:8787"]
+      ["http://Coordinator.local:8787"]
     ),
     true
   );
@@ -34,7 +34,7 @@ test("sidecarStepAcceptedAllPeers requires accepted 202 sends for every configur
         json: {
           sends: [
             {
-              peer: "http://dans-mbp.local:8787",
+              peer: "http://coordinator.local:8787",
               ok: true,
               status: 202,
               response: { accepted: true },
@@ -42,14 +42,14 @@ test("sidecarStepAcceptedAllPeers requires accepted 202 sends for every configur
           ],
         },
       },
-      ["http://Dans-MBP.local:8787", "http://coworker-mac.local:8787"]
+      ["http://Coordinator.local:8787", "http://coworker-mac.local:8787"]
     ),
     false
   );
 });
 
 test("normalizePeerUrl keeps peer matching insensitive to host case and trailing slash", () => {
-  assert.equal(normalizePeerUrl("http://Dans-MBP.local:8787"), "http://dans-mbp.local:8787/");
+  assert.equal(normalizePeerUrl("http://Coordinator.local:8787"), "http://coordinator.local:8787/");
 });
 
 test("soak explicit peers isolate one-shot sidecar runs from stale env peers", () => {

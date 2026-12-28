@@ -24,9 +24,9 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/playbook.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:404)
-- [src/tools/task_compiler.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:469)
-- [src/tools/model_router.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/model_router.ts:214)
+- [src/tools/playbook.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:404)
+- [src/tools/task_compiler.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:469)
+- [src/tools/model_router.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/model_router.ts:214)
 
 Implementation shape:
 
@@ -64,9 +64,9 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/task_compiler.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:487)
-- [src/tools/playbook.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:420)
-- [src/tools/trichat.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/trichat.ts:8094)
+- [src/tools/task_compiler.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:487)
+- [src/tools/playbook.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:420)
+- [src/tools/trichat.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/trichat.ts:8094)
 
 Implementation shape:
 
@@ -94,9 +94,9 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/playbook.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:440)
-- [src/tools/eval.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/eval.ts:1)
-- [src/tools/knowledge.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/knowledge.ts:103)
+- [src/tools/playbook.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:440)
+- [src/tools/eval.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/eval.ts:1)
+- [src/tools/knowledge.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/knowledge.ts:103)
 
 Implementation shape:
 
@@ -127,8 +127,8 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/playbook.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:478)
-- [src/tools/task_compiler.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:537)
+- [src/tools/playbook.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/playbook.ts:478)
+- [src/tools/task_compiler.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:537)
 
 Implementation shape:
 
@@ -154,8 +154,8 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/knowledge.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/knowledge.ts:103)
-- [src/tools/task_compiler.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:469)
+- [src/tools/knowledge.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/knowledge.ts:103)
+- [src/tools/task_compiler.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:469)
 
 Implementation shape:
 
@@ -188,8 +188,8 @@ Why it matters:
 
 Where it fits:
 
-- [src/tools/task_compiler.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:487)
-- [src/tools/autonomy_maintain.ts](/Users/dan.driver/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/autonomy_maintain.ts:847)
+- [src/tools/task_compiler.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/task_compiler.ts:487)
+- [src/tools/autonomy_maintain.ts](/Users/operator/Documents/Playground/Agentic%20Playground/MASTER-MOLD/src/tools/autonomy_maintain.ts:847)
 
 Implementation shape:
 

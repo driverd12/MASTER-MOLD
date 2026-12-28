@@ -232,21 +232,18 @@ test("model.router prefers the primary loaded local backend over an unavailable 
   }
 });
 
-test("autonomy.maintain refreshes local ollama backends with measured probe data", async () => {
+test("autonomy.maintain refreshes local ollama backends with measured probe data", () => checkMaintenanceProbe(false));
+test("autonomy.maintain releases a pressured local model without loading it again", () => checkMaintenanceProbe(true));
+
+async function checkMaintenanceProbe(pressure) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-next-wave-router-probe-"));
   const dbPath = path.join(tempDir, "hub.sqlite");
   let mutationCounter = 0;
 
-  const ollama = await startFakeOllamaServer({
-    models: [
-      {
-        name: "llama3.2:3b",
-        model: "llama3.2:3b",
-      },
-    ],
-  });
+  const ollama = await startStatefulFakeOllamaServer({ loaded: true });
 
   const session = await openClient({
+    PATH: localMemoryCommands(tempDir, pressure),
     ANAMNESIS_HUB_DB_PATH: dbPath,
     TRICHAT_BUS_SOCKET_PATH: path.join(tempDir, "trichat.bus.sock"),
     TRICHAT_OLLAMA_URL: ollama.url,
@@ -309,13 +306,21 @@ test("autonomy.maintain refreshes local ollama backends with measured probe data
     const backend = status.state.backends.find((entry) => entry.backend_id === "local-ollama");
     assert.ok(backend);
     assert.ok(typeof backend.latency_ms_p50 === "number");
-    assert.ok(typeof backend.throughput_tps === "number");
     assert.ok(typeof backend.success_rate === "number");
     assert.equal(backend.capabilities.probe_healthy, true);
     assert.equal(backend.capabilities.probe_model_known, true);
-    assert.equal(backend.capabilities.probe_model_loaded, true);
-    assert.equal(backend.capabilities.probe_resident_model_count, 1);
-    assert.ok(Number(backend.capabilities.probe_resident_vram_gb) > 1.9);
+    assert.equal(backend.capabilities.probe_benchmark_attempted, !pressure);
+    if (pressure) {
+      assert.deepEqual(ollama.requests, ["unload"]);
+      assert.equal(backend.capabilities.probe_model_loaded, false);
+      assert.equal(backend.throughput_tps, null);
+    } else {
+      assert.deepEqual(ollama.requests, ["generate"]);
+      assert.ok(typeof backend.throughput_tps === "number");
+      assert.equal(backend.capabilities.probe_model_loaded, true);
+      assert.equal(backend.capabilities.probe_resident_model_count, 1);
+      assert.ok(Number(backend.capabilities.probe_resident_vram_gb) > 1.9);
+    }
     assert.equal(typeof backend.capabilities.probe_generated_at, "string");
     assert.equal(backend.metadata.last_probe.requested_model, "llama3.2:3b");
   } finally {
@@ -323,7 +328,7 @@ test("autonomy.maintain refreshes local ollama backends with measured probe data
     await ollama.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
-});
+}
 
 test("autonomy.maintain does not mark partial-failure MLX backends as routing-ready for planning", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-next-wave-router-mlx-partial-failure-"));
@@ -454,6 +459,7 @@ test("autonomy.maintain prewarms a cold local ollama backend when queued work ex
 
   const ollama = await startStatefulFakeOllamaServer();
   const session = await openClient({
+    PATH: localMemoryCommands(tempDir, false),
     ANAMNESIS_HUB_DB_PATH: dbPath,
     TRICHAT_BUS_SOCKET_PATH: path.join(tempDir, "trichat.bus.sock"),
     TRICHAT_OLLAMA_URL: ollama.url,
@@ -2007,8 +2013,26 @@ async function startFakeOllamaServer({ models }) {
   };
 }
 
-async function startStatefulFakeOllamaServer() {
-  let loaded = false;
+function localMemoryCommands(root, pressure) {
+  const bin = path.join(root, "memory-fixture");
+  fs.mkdirSync(bin);
+  // Only the memory probes are controlled. Other sysctls retain their native values.
+  const sysctl = `#!/bin/sh
+case "$1" in
+  vm.swapusage)
+    echo 'vm.swapusage: used = ${pressure ? 5120 : 0}M'
+    echo 'kern.memorystatus_vm_pressure_level: ${pressure ? 2 : 1}' ;;
+  *) exec /usr/sbin/sysctl "$@" ;;
+esac
+`;
+  fs.writeFileSync(path.join(bin, "sysctl"), sysctl, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "memory_pressure"),
+    `#!/bin/sh\necho 'System-wide memory free percentage: ${pressure ? 16 : 80}%'\n`, { mode: 0o755 });
+  return `${bin}:${process.env.PATH}`;
+}
+
+async function startStatefulFakeOllamaServer({ loaded = false } = {}) {
+  const requests = [];
   const server = http.createServer((req, res) => {
     if (req.url === "/api/version") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -2046,6 +2070,7 @@ async function startStatefulFakeOllamaServer() {
       });
       req.on("end", () => {
         const payload = JSON.parse(body);
+        requests.push(payload.keep_alive === 0 ? "unload" : payload.prompt ? "generate" : "prewarm");
         if (payload.keep_alive === 0) {
           loaded = false;
         } else if (payload.keep_alive) {
@@ -2073,6 +2098,7 @@ async function startStatefulFakeOllamaServer() {
     throw new Error("Failed to bind fake Ollama server");
   }
   return {
+    requests,
     url: `http://127.0.0.1:${address.port}`,
     close: () =>
       new Promise((resolve, reject) => {

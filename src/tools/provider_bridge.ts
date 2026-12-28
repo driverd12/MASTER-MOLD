@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { probeLiteLlmProxyHealth, resolveLiteLlmProxyEndpoint } from "../litellm_proxy_probe.js";
+import { isGeminiApiEnabled, isRetiredGeminiGatewayDiagnostic, probeLiteLlmProxyHealth, resolveLiteLlmProxyEndpoint } from "../litellm_proxy_probe.js";
 import { Storage } from "../storage.js";
 import { getTriChatAgent, getTriChatBridgeCandidates } from "../trichat_roster.js";
 import { mutationSchema, runIdempotentMutation } from "./mutation.js";
@@ -423,7 +423,7 @@ function resolveDiagnosticsRuntimeReady(
     return false;
   }
   const diagnostic = diagnosticsByClient.get(candidate.client_id);
-  return diagnostic?.status === "connected";
+  return !isRetiredGeminiGatewayDiagnostic(diagnostic) && diagnostic?.status === "connected";
 }
 
 function resolveDiagnosticsRuntimeReason(
@@ -440,6 +440,9 @@ function resolveDiagnosticsRuntimeReason(
   const diagnostic = diagnosticsByClient.get(candidate.client_id);
   if (!diagnostic) {
     return "runtime verification missing";
+  }
+  if (isRetiredGeminiGatewayDiagnostic(diagnostic)) {
+    return "legacy Gemini API gateway is retired; CLI runtime verification required";
   }
   if (diagnostic.status === "connected") {
     return null;
@@ -469,7 +472,7 @@ export function applyProviderBridgeDiagnosticsToSnapshot(
     const reason = resolveDiagnosticsRuntimeReason(entry, diagnosticsByClient, diagnosticsState.stale === true);
     const diagnostic = diagnosticsByClient.get(entry.client_id);
     const diagnosticMetadata =
-      diagnostic?.metadata && typeof diagnostic.metadata === "object" && !Array.isArray(diagnostic.metadata)
+      !isRetiredGeminiGatewayDiagnostic(diagnostic) && diagnostic?.metadata && typeof diagnostic.metadata === "object" && !Array.isArray(diagnostic.metadata)
         ? (diagnostic.metadata as Record<string, unknown>)
         : null;
     return {
@@ -830,7 +833,7 @@ function resolveLocalFirstAgents() {
 }
 
 function hasGeminiApiAccess() {
-  return Boolean(
+  return isGeminiApiEnabled() && Boolean(
     readEnvString("GEMINI_API_KEY") ||
     readEnvString("GOOGLE_API_KEY") ||
     readEnvString("GOOGLE_CLOUD_PROJECT") ||
@@ -971,6 +974,13 @@ export function buildProviderBridgeOnboardingSummary(params: {
       failureDetail = `Last bridge diagnostic sample is stale; rerun diagnostics for ${status.client_id}.`;
       nextAction = "Runtime bridge evidence is stale. Re-run bridge diagnostics before treating this client as live.";
       nextCommand = diagnoseCommand;
+    } else if (isRetiredGeminiGatewayDiagnostic(diagnostic)) {
+      runtimeStatus = "configured";
+      blockers.push("runtime_not_confirmed");
+      failureKind = "runtime_not_confirmed";
+      failureDetail = "Legacy Gemini API gateway is retired; previous proxy evidence does not verify CLI runtime.";
+      nextAction = "Verify the independent CLI/MCP integration before treating it as live.";
+      nextCommand = diagnoseCommand;
     } else if (diagnostic?.status === "connected") {
       runtimeStatus = "connected";
       ready = true;
@@ -1022,7 +1032,7 @@ export function buildProviderBridgeOnboardingSummary(params: {
       runtime_status: runtimeStatus,
       ready,
       bridge_ready: status.outbound_bridge_ready,
-      runtime_ready: ready || (diagnostic?.status === "connected" && diagnosticsStale !== true),
+      runtime_ready: ready || (!isRetiredGeminiGatewayDiagnostic(diagnostic) && diagnostic?.status === "connected" && diagnosticsStale !== true),
       next_action: nextAction,
       next_command: nextCommand,
       install_command: installCommand,
@@ -1162,7 +1172,7 @@ function resolveBridgeModelId(clientId: ProviderBridgeClientId) {
 }
 
 function resolveBridgeEndpoint(clientId: ProviderBridgeClientId) {
-  return clientId === "gemini-cli" ? resolveGeminiProxyEndpoint() : null;
+  return clientId === "gemini-cli" && isGeminiApiEnabled() ? resolveGeminiProxyEndpoint() : null;
 }
 
 function isRuntimeReadyClient(status: ProviderBridgeClientStatus) {
@@ -1186,13 +1196,13 @@ function buildRouterBackendCandidates(statuses: ProviderBridgeClientStatus[]): P
           : runtimeReady
           ? null
           : status.client_id === "gemini-cli" && status.outbound_bridge_ready
-            ? "missing Gemini CLI binary or Vertex/API credentials"
+            ? isGeminiApiEnabled() ? "missing Gemini CLI binary or Vertex/API credentials" : "missing Gemini CLI binary; legacy API gateway is retired"
             : !status.outbound_bridge_ready
               ? "bridge adapter is not ready"
               : "required client runtime is missing";
       const agent = status.outbound_agent_id ? getTriChatAgent(status.outbound_agent_id) : null;
       const taskKinds = inferTaskKindsForBridgeAgent(status.outbound_agent_id);
-      const geminiAdc = status.client_id === "gemini-cli" ? readGeminiAdcState() : null;
+      const geminiAdc = status.client_id === "gemini-cli" && isGeminiApiEnabled() ? readGeminiAdcState() : null;
       return {
         client_id: status.client_id,
         eligible: runtimeReady,
@@ -1227,8 +1237,9 @@ function buildRouterBackendCandidates(statuses: ProviderBridgeClientStatus[]): P
             requires_internet_for_model: status.requires_internet_for_model,
             ...(status.client_id === "gemini-cli"
               ? {
-                  auth_mode: "vertex-ai-adc",
-                  proxy_endpoint: resolveGeminiProxyEndpoint(),
+                  auth_mode: isGeminiApiEnabled() ? "vertex-ai-adc" : "cli-login",
+                  proxy_endpoint: isGeminiApiEnabled() ? resolveGeminiProxyEndpoint() : null,
+                  gemini_api_retired: !isGeminiApiEnabled(),
                   adc_present: geminiAdc?.adc_present === true,
                   google_cloud_project_present: geminiAdc?.google_cloud_project_present === true,
                 }
@@ -2232,8 +2243,8 @@ function runProviderDiagnostics(
       const entry = readGeminiConfigEntry(status.config_path, serverName);
       const configSummary = summarizeGeminiConfigEntry(entry);
       const oauth = readGeminiOauthState();
-      const adc = readGeminiAdcState();
-      const vertexModeRequested = Boolean(
+      const adc = isGeminiApiEnabled() ? readGeminiAdcState() : { adc_present: false, credentials_path_configured: false };
+      const vertexModeRequested = isGeminiApiEnabled() && Boolean(
         adc.adc_present ||
           adc.credentials_path_configured ||
           readEnvString("TRICHAT_GEMINI_PROXY_ENDPOINT") ||
@@ -2248,6 +2259,7 @@ function runProviderDiagnostics(
         : undefined;
       const observed = status.installed && isGeminiRuntimeObserved(workspaceRoot);
       const notes = [...status.notes];
+      if (!isGeminiApiEnabled()) notes.push("Legacy Gemini API/Vertex gateway is retired; readiness follows the CLI/MCP integration only.");
       if (configSummary.mode === "http" && hasHttpConfiguredServer(status.config_path ?? "", serverName)) {
         notes.push("Gemini CLI is configured over HTTP here; this repo prefers stdio for Gemini because it is more reliable.");
       }

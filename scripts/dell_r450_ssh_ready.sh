@@ -46,7 +46,7 @@ if [[ -f "${HOME}/.ssh/id_ed25519.pub" ]]; then
   printf '[dell] ssh key ready: %s\n' "${HOME}/.ssh/id_ed25519.pub"
 else
   printf '[dell] ssh key missing: %s\n' "${HOME}/.ssh/id_ed25519.pub"
-  printf '[dell] generate with: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C "dan.driver@%s"\n' "${HOST}"
+  printf '[dell] generate with: ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C "operator@%s"\n' "${HOST}"
 fi
 
 cat <<EOF

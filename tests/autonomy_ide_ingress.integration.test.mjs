@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { planUpdateSchema } from "../dist/tools/plan.js";
 
 const REPO_ROOT = process.cwd();
 
@@ -37,6 +38,7 @@ test("autonomy.ide_ingress records continuity, mirrors to the office thread, and
       mutation: nextMutation("autonomy-ide-ingress", "autonomy.ide_ingress", () => mutationCounter++),
       objective,
       title: "IDE ingress integration",
+      permission_profile: "bounded_execute",
       session_id: sessionId,
       thread_id: threadId,
       tags: ["ide", "ingress", "integration"],
@@ -58,6 +60,12 @@ test("autonomy.ide_ingress records continuity, mirrors to the office thread, and
     ]);
     assert.equal(ingress.autonomy.goal.title, "IDE ingress integration");
     assert.equal(ingress.autonomy.execution.ok, true);
+    const createdGoal = await callTool(session.client, "goal.get", { goal_id: ingress.autonomy.goal.goal_id });
+    assert.equal(createdGoal.goal.metadata.permission_profile, "bounded_execute", "IDE intake must preserve the explicitly bounded authority on its durable goal");
+    const inheritedPermission = await callTool(session.client, "permission.profile", {
+      action: "resolve", goal_id: ingress.autonomy.goal.goal_id, plan_id: ingress.autonomy.plan.plan_id,
+    });
+    assert.equal(inheritedPermission.resolved_profile_id, "bounded_execute");
 
     const transcript = await callTool(session.client, "transcript.run_timeline", {
       run_id: sessionId,
@@ -106,6 +114,15 @@ test("autonomy.ide_ingress records continuity, mirrors to the office thread, and
     await ollama.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("plan.update accepts an explicit permission-only patch", () => {
+  const input = planUpdateSchema.parse({
+    plan_id: "existing-plan",
+    permission_profile: "bounded_execute",
+    mutation: { idempotency_key: "permission-only", side_effect_fingerprint: "permission-only" },
+  });
+  assert.equal(input.permission_profile, "bounded_execute");
 });
 
 async function openClient(extraEnv) {

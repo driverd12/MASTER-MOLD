@@ -43,7 +43,7 @@ test("storage kernel signal overview bundles recent runtime and observability si
       summary: "federation ingest warning",
       details: {
         reason: "host_not_staged",
-        requesting_remote_address: "192.168.86.77",
+        requesting_remote_address: "192.0.2.42",
       },
     });
     storage.appendRuntimeEvent({
@@ -106,7 +106,7 @@ test("storage kernel signal overview bundles recent runtime and observability si
     assert.equal(overview.recent_federation_ingest_warning_events[0].entity_id, "mesh-mini-01");
     assert.equal(overview.incoming_federation_peers.length, 1);
     assert.equal(overview.incoming_federation_peers[0].host_id, "mesh-mini-01");
-    assert.equal(overview.incoming_federation_peers[0].current_remote_address, "192.168.86.77");
+    assert.equal(overview.incoming_federation_peers[0].current_remote_address, "192.0.2.42");
     assert.equal(
       storage.listFederationIncomingPeerSummaries({
         known_host_ids: ["mesh-mini-01"],

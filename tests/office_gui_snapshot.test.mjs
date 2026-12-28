@@ -553,7 +553,7 @@ test("office gui snapshot surfaces control-plane rollup signals", () => {
             patient_zero_armed: true,
             secret_present: true,
             helper_ready: true,
-            secret_path: "/Users/dan.driver/.codex/secrets/mcagent_admin_password",
+            secret_path: "/Users/operator/.codex/secrets/mcagent_admin_password",
             blockers: [],
             last_verified_at: "2026-04-01T17:05:01.000Z",
             last_verification_ok: true,
@@ -2052,7 +2052,10 @@ test("office gui snapshot keeps gemma-local sleeping when Ollama readiness is un
   assert.match(gemma.activity, /Ollama/i);
 });
 
-test("office gui snapshot marks Vertex-backed Gemini ready when ADC and LiteLLM proxy are healthy", () => {
+test("office gui snapshot marks Vertex-backed Gemini ready when ADC and LiteLLM proxy are healthy", (t) => {
+  const previous = process.env.TRICHAT_GEMINI_API_ENABLED;
+  process.env.TRICHAT_GEMINI_API_ENABLED = "1";
+  t.after(() => { if (previous === undefined) delete process.env.TRICHAT_GEMINI_API_ENABLED; else process.env.TRICHAT_GEMINI_API_ENABLED = previous; });
   const snapshot = buildOfficeGuiSnapshot(
     buildMinimalOfficeRaw({
       roster: {
@@ -2103,7 +2106,10 @@ test("office gui snapshot marks Vertex-backed Gemini ready when ADC and LiteLLM 
   assert.match(gemini.activity, /LiteLLM proxy/i);
 });
 
-test("office gui snapshot does not mark Vertex-backed Gemini ready when the proxy is down", () => {
+test("office gui snapshot does not mark Vertex-backed Gemini ready when the proxy is down", (t) => {
+  const previous = process.env.TRICHAT_GEMINI_API_ENABLED;
+  process.env.TRICHAT_GEMINI_API_ENABLED = "1";
+  t.after(() => { if (previous === undefined) delete process.env.TRICHAT_GEMINI_API_ENABLED; else process.env.TRICHAT_GEMINI_API_ENABLED = previous; });
   const snapshot = buildOfficeGuiSnapshot(
     buildMinimalOfficeRaw({
       roster: {
@@ -2505,7 +2511,7 @@ test("office gui snapshot keeps current remote locator separate from approved lo
         worker_fabric: {
           hosts: [
             {
-              host_id: "dans-mbp",
+              host_id: "coordinator",
               remote_display_name: "Dan's MacBook Pro",
               transport: "ssh",
               enabled: true,
@@ -2515,20 +2521,20 @@ test("office gui snapshot keeps current remote locator separate from approved lo
               queue_depth: 0,
               active_tasks: 0,
               heartbeat_at: "2026-04-23T12:00:00.000Z",
-              ssh_destination: "dan.driver@Dans-MBP.local",
-              workspace_root: "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD",
+              ssh_destination: "operator@Coordinator.local",
+              workspace_root: "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD",
               remote_access_status: "approved",
-              remote_hostname: "Dans-MBP.local",
-              remote_ip_address: "10.1.3.224",
-              remote_approved_ip_address: "10.1.3.224",
-              remote_current_address: "10.1.2.76",
+              remote_hostname: "Coordinator.local",
+              remote_ip_address: "198.51.100.32",
+              remote_approved_ip_address: "198.51.100.32",
+              remote_current_address: "192.0.2.31",
               remote_locator_observed_at: "2026-04-23T12:00:00.000Z",
               remote_locator_matched_by: "approved_host_hostname",
               remote_mac_address: "da:6b:f9:d7:ef:80",
               remote_agent_runtime: "federation-sidecar",
               remote_model_label: "federation-sidecar",
               remote_permission_profile: "operator",
-              remote_allowed_addresses: ["10.1.3.224"],
+              remote_allowed_addresses: ["198.51.100.32"],
               remote_identity_public_key_configured: true,
               remote_pairing_code: "",
               remote_approved_at: "2026-04-22T20:00:00.000Z",
@@ -2551,11 +2557,11 @@ test("office gui snapshot keeps current remote locator separate from approved lo
     { theme: "dark" }
   );
 
-  const host = snapshot.summary.worker_fabric.hosts.find((entry) => entry.host_id === "dans-mbp");
+  const host = snapshot.summary.worker_fabric.hosts.find((entry) => entry.host_id === "coordinator");
   assert.ok(host);
-  assert.equal(host.remote_ip_address, "10.1.3.224");
-  assert.equal(host.remote_approved_ip_address, "10.1.3.224");
-  assert.equal(host.remote_current_address, "10.1.2.76");
+  assert.equal(host.remote_ip_address, "198.51.100.32");
+  assert.equal(host.remote_approved_ip_address, "198.51.100.32");
+  assert.equal(host.remote_current_address, "192.0.2.31");
   assert.equal(host.remote_locator_observed_at, "2026-04-23T12:00:00.000Z");
   assert.equal(host.remote_locator_matched_by, "approved_host_hostname");
 });
@@ -2581,7 +2587,7 @@ test("office gui snapshot exposes verified incoming federation peers that are no
           {
             host_id: "mesh-mini-01",
             captured_hostname: "Mesh-Mini-01.local",
-            current_remote_address: "192.168.86.77",
+            current_remote_address: "192.0.2.42",
             captured_agent_runtime: "claude",
             captured_model_label: "Claude Opus",
             seen_at: "2026-04-23T12:05:00.000Z",
@@ -2612,5 +2618,5 @@ test("office gui snapshot exposes verified incoming federation peers that are no
   assert.equal(snapshot.summary.worker_fabric.incoming_peers.length, 1);
   assert.equal(snapshot.summary.worker_fabric.incoming_peers[0].host_id, "mesh-mini-01");
   assert.equal(snapshot.summary.worker_fabric.incoming_peers[0].captured_hostname, "Mesh-Mini-01.local");
-  assert.equal(snapshot.summary.worker_fabric.incoming_peers[0].current_remote_address, "192.168.86.77");
+  assert.equal(snapshot.summary.worker_fabric.incoming_peers[0].current_remote_address, "192.0.2.42");
 });

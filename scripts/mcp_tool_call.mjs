@@ -282,7 +282,16 @@ function isRetryableHttpError(error) {
   );
 }
 
-async function invokeToolOnce(options, args) {
+const boundedReadTools = new Set(["office.snapshot", "operator.brief", "mutation.check", "transcript.run_timeline"]);
+
+function phaseBudget(options, deadline) {
+  if (deadline === null) return options.timeoutMs;
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) throw new Error(`Read ${options.tool} timed out after ${options.timeoutMs}ms`);
+  return remaining;
+}
+
+async function invokeToolOnce(options, args, deadline) {
   const transport =
     options.transport === "http"
       ? createHttpTransport(options)
@@ -290,10 +299,12 @@ async function invokeToolOnce(options, args) {
 
   const client = new Client({ name: "master-mold-mcp-tool-call", version: "0.1.0" }, { capabilities: {} });
   try {
-    await withTimeout(client.connect(transport), options.timeoutMs, `connect ${options.transport}:${options.tool}`);
+    const connectBudget = phaseBudget(options, deadline);
+    await withTimeout(client.connect(transport), connectBudget, `connect ${options.transport}:${options.tool}`);
+    const callBudget = phaseBudget(options, deadline);
     const response = await withTimeout(
-      client.callTool({ name: options.tool, arguments: args }, undefined, { timeout: options.timeoutMs }),
-      options.timeoutMs,
+      client.callTool({ name: options.tool, arguments: args }, undefined, { timeout: callBudget }),
+      callBudget,
       `call ${options.transport}:${options.tool}`
     );
     const text = extractText(response);
@@ -302,6 +313,11 @@ async function invokeToolOnce(options, args) {
     }
     return asJson(text);
   } finally {
+    // Closing the SDK client only aborts local streams. Release this one-shot read's
+    // server-side session while it still has its own authenticated transport.
+    if (deadline !== null && transport.sessionId) {
+      await withTimeout(transport.terminateSession(), 150, "close read session").catch(() => {});
+    }
     const transportProcess = transport && typeof transport === "object" ? transport._process : null;
     const transportPid = Number.parseInt(String(transportProcess?.pid ?? ""), 10);
     if (options.transport === "stdio") {
@@ -333,10 +349,13 @@ async function main() {
   }
 
   const maxAttempts = options.transport === "http" ? options.maxAttempts : 1;
+  const deadline = options.transport === "http" && boundedReadTools.has(options.tool)
+    ? performance.now() + options.timeoutMs
+    : null;
   let lastError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      const parsed = await invokeToolOnce(options, args);
+      const parsed = await invokeToolOnce(options, args, deadline);
       writeJsonAndExit(parsed);
     } catch (error) {
       lastError = error;
@@ -346,7 +365,9 @@ async function main() {
       if (options.transport !== "http" || attempt >= maxAttempts || !isRetryableHttpError(error)) {
         throw error;
       }
-      await sleep(Math.min(2000, 200 * attempt));
+      const wait = Math.min(2000, 200 * attempt);
+      if (deadline !== null && wait >= deadline - performance.now()) throw error;
+      await sleep(wait);
     }
   }
   if (options.tool === "office.snapshot") {

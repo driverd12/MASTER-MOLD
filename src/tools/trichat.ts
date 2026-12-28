@@ -25,6 +25,7 @@ import { incidentOpen } from "./incident.js";
 import { createAdr } from "./adr.js";
 import { appendTranscript, summarizeTranscript } from "./transcript.js";
 import { agentClaimNext, agentReportResult } from "./agent_session.js";
+import { createAutopilotArtifactContext, autopilotArtifactEnvironment, recordAutopilotExecutionArtifacts } from "./autopilot_artifacts.js";
 import { taskCreate } from "./task.js";
 import { ensureWorkspaceFingerprint } from "./workspace_fingerprint.js";
 import { buildIsolatedExecutionPlan, buildRemoteExecutionCommand } from "../execution_isolation.js";
@@ -452,6 +453,7 @@ const trichatExecuteBackendSchema = z.enum(["direct", "tmux", "auto"]);
 export const trichatAutopilotSchema = z
   .object({
     action: z.enum(["status", "start", "stop", "run_once"]).default("status"),
+    task_id: z.string().trim().min(1).optional().describe("Exact task for this run_once only; refusal never falls back to other queue work."),
     mutation: mutationSchema.optional(),
     away_mode: trichatAwayModeSchema.optional(),
     interval_seconds: z.number().int().min(10).max(86400).optional(),
@@ -481,6 +483,9 @@ export const trichatAutopilotSchema = z
     run_immediately: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.task_id !== undefined && value.action !== "run_once") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "task_id is only supported for run_once", path: ["task_id"] });
+    }
     if (value.action !== "status" && !value.mutation) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -2762,6 +2767,7 @@ type AutopilotSafetyGateResult = {
 };
 
 type AutopilotExecutionResult = TriChatAutopilotTickResult["execution"] & {
+  produced_artifact_ids?: string[];
   reason: string | null;
 };
 
@@ -2832,7 +2838,7 @@ export function trichatAutopilotControl(
     throw new Error("mutation is required for start, stop, and run_once actions");
   }
 
-  return runIdempotentMutation({
+  const result = runIdempotentMutation({
     storage,
     tool_name: "trichat.autopilot",
     mutation: input.mutation,
@@ -2934,23 +2940,35 @@ export function trichatAutopilotControl(
       const config = resolveAutopilotConfig(input, autopilotRuntime.config);
       const tick = await runAutopilotTick(storage, config, {
         trigger: "run_once",
+        task_id: input.task_id,
+        request_identity: input.task_id ? `${input.mutation!.idempotency_key}:${input.mutation!.side_effect_fingerprint}` : undefined,
       });
       return {
         running: autopilotRuntime.running,
+        ...(input.task_id ? { requested_task_id: input.task_id } : {}),
         tick,
         status: getAutopilotStatus(storage),
       };
     },
+  });
+  if (!input.task_id) return result;
+  return result.then((value) => {
+    if ((value as { requested_task_id?: string }).requested_task_id !== input.task_id) {
+      throw new Error("task_id does not match the replayed mutation; use a distinct mutation identity for a different request");
+    }
+    return value;
   });
 }
 
 async function runAutopilotTick(
   storage: Storage,
   rawConfig: TriChatAutopilotConfig,
-  options: { trigger: "interval" | "start" | "run_once" }
+  options: { trigger: "interval" | "start" | "run_once"; task_id?: string; request_identity?: string }
 ): Promise<TriChatAutopilotTickResult> {
   const config = resolveAutopilotConfig(rawConfig, autopilotRuntime.config);
-  const heartbeatSessionKey = buildAutopilotHeartbeatSessionKey(config);
+  const heartbeatSessionKey = options.task_id
+    ? `${buildAutopilotHeartbeatSessionKey(config)}:exact-task:${autopilotHash(`${options.task_id}:${options.request_identity ?? ""}`)}`
+    : buildAutopilotHeartbeatSessionKey(config);
   const invocationId = ++autopilotInvocationCounter;
   const tickOwnerId = `${AUTOPILOT_WORKER_ID}:${AUTOPILOT_OWNER_NONCE}:${invocationId}`;
   const tickLockAcquire = await acquireLock(storage, {
@@ -2970,17 +2988,19 @@ async function runAutopilotTick(
   });
 
   if (!tickLockAcquire.acquired) {
-    return await runAutopilotOverlapSkip(storage, {
+    return await runAutopilotSkippedTick(storage, {
       config,
       session_key: heartbeatSessionKey,
       reason: tickLockAcquire.reason ?? "single-flight-held",
       owner_id: tickOwnerId,
       trigger: options.trigger,
+      requested_task_id: options.task_id,
     });
   }
 
   autopilotRuntime.in_tick = true;
   let releaseTickLock = true;
+  let preserveExistingOwnerSession = false;
   let sessionKey = heartbeatSessionKey;
   let runId = buildAutopilotRunId(sessionKey);
   let intakeResult: AutopilotGoalIntakeResult | null = null;
@@ -3037,6 +3057,15 @@ async function runAutopilotTick(
   let idleObserveTick = false;
 
   try {
+    // Refusal must not close or rewrite a session that already owns work.
+    // The normal claim lane still checks ownership transactionally below.
+    if (options.task_id && storage.getRunningTaskByWorkerId(buildAutopilotAgentSessionId(config))) {
+      preserveExistingOwnerSession = true;
+      return await runAutopilotSkippedTick(storage, {
+        config, session_key: sessionKey, owner_id: tickOwnerId, trigger: options.trigger,
+        reason: "session-already-holds-task", kind: "task_selection", requested_task_id: options.task_id,
+      });
+    }
     const session = syncAutopilotAgentSession(storage, config, "active", {
       daemon_running: autopilotRuntime.running,
       pause_reason: autopilotRuntime.pause_reason,
@@ -3047,6 +3076,7 @@ async function runAutopilotTick(
     const initialClaim = await agentClaimNext(storage, {
       mutation: buildAutopilotMutation(heartbeatSessionKey, "goal_intake.agent_claim_next", session.session_id),
       session_id: session.session_id,
+      task_id: options.task_id,
       lease_seconds: config.lock_lease_seconds,
       metadata: {
         daemon_running: autopilotRuntime.running,
@@ -3063,7 +3093,17 @@ async function runAutopilotTick(
       config,
       trigger: options.trigger,
       invocation_id: invocationId,
+      task_id: options.task_id,
     });
+    if (options.task_id && (!claimedTask.claimed || claimedTask.task?.task_id !== options.task_id)) {
+      preserveExistingOwnerSession = Boolean(storage.getRunningTaskByWorkerId(session.session_id));
+      finalStatus = "aborted";
+      failureReason = claimedTask.reason ?? "requested-task-not-claimed";
+      return await runAutopilotSkippedTick(storage, {
+        config, session_key: sessionKey, owner_id: tickOwnerId, trigger: options.trigger,
+        reason: failureReason, kind: "task_selection", requested_task_id: options.task_id,
+      });
+    }
     if (claimedTask.claimed && claimedTask.task) {
       sessionKey = buildAutopilotTaskSessionKey(claimedTask.task.task_id, claimedTask.task.attempt_count);
       sourceTaskId = claimedTask.task.task_id;
@@ -3204,6 +3244,7 @@ async function runAutopilotTick(
 
     executionResult = await runAutopilotExecution(storage, {
       session_key: sessionKey,
+      run_id: runId,
       config,
       intake: activeIntake,
       command_plan: commandPlan,
@@ -3416,6 +3457,7 @@ async function runAutopilotTick(
           task_id: sourceTaskId,
           outcome: "completed",
           summary: "trichat.autopilot completed execution",
+          produced_artifact_ids: executionResult.produced_artifact_ids,
           result: {
             run_id: runId,
             verify_status: verifyStatus,
@@ -3705,7 +3747,7 @@ async function runAutopilotTick(
     }
     return tickResult;
   } finally {
-    if (shouldCloseAutopilotSessionAfterTick(config, options)) {
+    if (!preserveExistingOwnerSession && shouldCloseAutopilotSessionAfterTick(config, options)) {
       try {
         closeAutopilotAgentSession(
           storage,
@@ -6065,6 +6107,7 @@ async function runAutopilotExecution(
   storage: Storage,
   input: {
     session_key: string;
+    run_id: string;
     config: TriChatAutopilotConfig;
     intake: AutopilotGoalIntakeResult;
     command_plan: AutopilotCommandPlan;
@@ -6240,6 +6283,11 @@ async function runAutopilotExecution(
   }
 
   try {
+    const artifactContext = createAutopilotArtifactContext(storage, {
+      task: input.intake.source_task,
+      run_id: input.run_id,
+      session_id: buildAutopilotAgentSessionId(input.config),
+    });
     const commandResults: AutopilotExecutionResult["command_results"] = [];
     for (let index = 0; index < input.command_plan.allowed_commands.length; index += 1) {
       const command = input.command_plan.allowed_commands[index] ?? "";
@@ -6262,11 +6310,13 @@ async function runAutopilotExecution(
               900
             ),
             output_cap_bytes: AUTOPILOT_OUTPUT_BYTE_CAP,
+            env: autopilotArtifactEnvironment(artifactContext),
           }),
       });
       commandResults.push(result);
     }
     const directSuccess = commandResults.length > 0 && commandResults.every((entry) => entry.ok);
+    const producedArtifactIds = await recordAutopilotExecutionArtifacts(storage, artifactContext, directSuccess);
     return {
       mode: "direct_command",
       commands: [...input.command_plan.allowed_commands],
@@ -6274,6 +6324,7 @@ async function runAutopilotExecution(
       task_id: null,
       task_ids: [],
       direct_success: directSuccess,
+      produced_artifact_ids: producedArtifactIds,
       tmux: null,
       command_results: commandResults,
       reason: directSuccess ? null : "one or more commands failed",
@@ -7155,7 +7206,7 @@ function shouldPersistAutopilotAdr(input: {
   };
 }
 
-async function runAutopilotOverlapSkip(
+async function runAutopilotSkippedTick(
   storage: Storage,
   input: {
     config: TriChatAutopilotConfig;
@@ -7163,40 +7214,45 @@ async function runAutopilotOverlapSkip(
     reason: string;
     owner_id: string;
     trigger: "interval" | "start" | "run_once";
+    kind?: "single_flight" | "task_selection";
+    requested_task_id?: string;
   }
 ): Promise<TriChatAutopilotTickResult> {
   const skipRunId = `trichat-autopilot-skip-${autopilotHash(`${input.session_key}:${input.owner_id}`).slice(0, 20)}`;
+  const kind = input.kind ?? "single_flight";
+  const skipSummary = kind === "task_selection" ? `requested task was not claimed: ${input.reason}` : "single-flight overlap detected; tick skipped";
   await runBegin(storage, {
-    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, "single_flight.run.begin", skipRunId),
+    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, `${kind}.run.begin`, skipRunId),
     run_id: skipRunId,
     status: "in_progress",
-    summary: "autopilot tick skipped due to single-flight lease",
+    summary: kind === "single_flight" ? "autopilot tick skipped due to single-flight lease" : skipSummary,
     details: {
       trigger: input.trigger,
       session_key: input.session_key,
       reason: input.reason,
+      ...(input.requested_task_id ? { requested_task_id: input.requested_task_id } : {}),
     },
     source_client: "trichat.autopilot",
     source_agent: AUTOPILOT_WORKER_ID,
   });
   await runStep(storage, {
-    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, "single_flight.run.step", input.reason),
+    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, `${kind}.run.step`, input.reason),
     run_id: skipRunId,
     step_index: 1,
     status: "skipped",
-    summary: "single-flight overlap detected; tick skipped",
+    summary: skipSummary,
     details: {
       reason: input.reason,
-      lock_key: AUTOPILOT_TICK_LOCK_KEY,
+      ...(kind === "single_flight" ? { lock_key: AUTOPILOT_TICK_LOCK_KEY } : { requested_task_id: input.requested_task_id }),
     },
     source_client: "trichat.autopilot",
     source_agent: AUTOPILOT_WORKER_ID,
   });
   await runEnd(storage, {
-    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, "single_flight.run.end", "aborted"),
+    mutation: buildAutopilotMutation(`${input.session_key}:${input.owner_id}`, `${kind}.run.end`, "aborted"),
     run_id: skipRunId,
     status: "aborted",
-    summary: "autopilot tick aborted due to overlapping single-flight lease",
+    summary: kind === "single_flight" ? "autopilot tick aborted due to overlapping single-flight lease" : skipSummary,
     details: {
       reason: input.reason,
     },
@@ -7204,7 +7260,7 @@ async function runAutopilotOverlapSkip(
     source_agent: AUTOPILOT_WORKER_ID,
   });
   const result: TriChatAutopilotTickResult = {
-    ok: true,
+    ok: !input.requested_task_id,
     completed_at: new Date().toISOString(),
     run_id: skipRunId,
     session_key: input.session_key,
@@ -7241,7 +7297,7 @@ async function runAutopilotOverlapSkip(
     emergency_brake_triggered: false,
     incident_id: null,
     verify_status: "skipped",
-    verify_summary: "tick skipped due to overlap",
+    verify_summary: kind === "single_flight" ? "tick skipped due to overlap" : skipSummary,
       execution: {
         mode: "none",
         commands: [],
@@ -7262,18 +7318,19 @@ async function runAutopilotOverlapSkip(
     governance: {
       adr_id: null,
       adr_path: null,
-      skipped_reason: "single-flight overlap",
+      skipped_reason: kind === "single_flight" ? "single-flight overlap" : "requested task not claimed",
     },
     step_status: [
       {
-        name: "single_flight",
+        name: kind,
         status: "skipped",
         summary: `tick skipped: ${input.reason}`,
       },
     ],
-    reason: null,
+    reason: input.requested_task_id ? input.reason : null,
   };
-  finalizeAutopilotRuntimeFromTick(result);
+  // A refused operator selection is neither completed work nor an agent failure.
+  if (!input.requested_task_id) finalizeAutopilotRuntimeFromTick(result);
   return result;
 }
 
@@ -7941,9 +7998,13 @@ async function ensureFreshAutopilotClaim(
     config: TriChatAutopilotConfig;
     trigger: "interval" | "start" | "run_once";
     invocation_id: number;
+    task_id?: string;
   }
 ): Promise<AutopilotClaimResult> {
-  if (!isAutopilotClaimReplayStale(storage, { session_id: input.session.session_id, claim: input.claim })) {
+  const exactTask = input.task_id && input.claim.task ? storage.getTaskById(input.claim.task.task_id) : null;
+  const exactReplayInvalid = input.task_id && input.claim.claimed &&
+    (input.claim.task?.task_id !== input.task_id || !exactTask?.lease || exactTask.lease.lease_expires_at <= new Date().toISOString());
+  if (!exactReplayInvalid && !isAutopilotClaimReplayStale(storage, { session_id: input.session.session_id, claim: input.claim })) {
     return input.claim;
   }
   return agentClaimNext(storage, {
@@ -7953,6 +8014,7 @@ async function ensureFreshAutopilotClaim(
       `${input.session.session_id}:${input.claim.task?.task_id ?? "none"}`
     ),
     session_id: input.session.session_id,
+    task_id: input.task_id,
     lease_seconds: input.config.lock_lease_seconds,
     metadata: {
       daemon_running: autopilotRuntime.running,
@@ -8498,6 +8560,7 @@ function runAutopilotShellCommand(input: {
   cwd: string;
   timeout_seconds: number;
   output_cap_bytes: number;
+  env?: Record<string, string>;
 }): {
   command: string;
   ok: boolean;
@@ -8534,7 +8597,7 @@ function runAutopilotShellCommand(input: {
     encoding: "utf8",
     timeout: Math.max(1000, input.timeout_seconds * 1000),
     maxBuffer: Math.max(input.output_cap_bytes * 2, 32_000),
-    env: process.env,
+    env: { ...process.env, ...input.env },
   });
   const durationMs = Date.now() - startedAt;
   const timedOut =

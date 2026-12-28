@@ -13,8 +13,8 @@ test("federation soak live validation matches configured peer after locator reso
     json: {
       sends: [
         {
-          peer: "http://Dans-MBP.local:8787",
-          target_peer: "http://10.1.2.76:8787",
+          peer: "http://Coordinator.local:8787",
+          target_peer: "http://192.0.2.31:8787",
           ok: true,
           status: 202,
           response: {
@@ -28,8 +28,8 @@ test("federation soak live validation matches configured peer after locator reso
     },
   };
 
-  assert.equal(sidecarStepAcceptedAllPeers(step, ["http://Dans-MBP.local:8787"]), true);
-  assert.equal(sidecarStepAcceptedAllPeers(step, ["http://10.1.2.76:8787"]), true);
+  assert.equal(sidecarStepAcceptedAllPeers(step, ["http://Coordinator.local:8787"]), true);
+  assert.equal(sidecarStepAcceptedAllPeers(step, ["http://192.0.2.31:8787"]), true);
 });
 
 test("storage guard review is read-only and prepares archive/delete plans", () => {

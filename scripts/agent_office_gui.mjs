@@ -213,18 +213,71 @@ function launchdLoaded() {
   return result.status === 0;
 }
 
-function kickstartMcpViaDarwinLaunchd() {
-  if (!isLocalHostTarget() || !LAUNCHD_DOMAIN || !MCP_LAUNCH_AGENT_PLIST || !fs.existsSync(MCP_LAUNCH_AGENT_PLIST)) {
+export function parseMcpLaunchdDisabledState(output) {
+  const dictionary = /^\s*disabled services\s*=\s*\{([\s\S]*)\}\s*$/.exec(String(output ?? ""));
+  if (!dictionary) return "unknown";
+  let state = "absent";
+  for (const line of dictionary[1].split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) {
+    const entry = /^"([^"\r\n]+)"\s*=>\s*(true|false)\s*;?$/.exec(line);
+    if (!entry) return "unknown";
+    if (entry[1] !== MCP_LABEL) continue;
+    if (state !== "absent") return "unknown";
+    state = entry[2] === "true" ? "disabled" : "enabled";
+  }
+  return state;
+}
+
+export function readMcpLaunchdDisabledState({
+  platform = process.platform,
+  localTarget = isLocalHostTarget(),
+  domain = LAUNCHD_DOMAIN,
+  run = spawnSync,
+} = {}) {
+  if (!localTarget || platform !== "darwin") return "not-applicable";
+  if (!domain) return "unknown";
+  try {
+    const result = run("launchctl", ["print-disabled", domain], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5000,
+      maxBuffer: 64 * 1024,
+    });
+    return result.status === 0 && !result.error && !result.signal
+      ? parseMcpLaunchdDisabledState(result.stdout)
+      : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function automaticRecoveryAllowed(state) {
+  return ["enabled", "absent", "not-applicable"].includes(state);
+}
+
+export function kickstartMcpViaDarwinLaunchd({
+  localTarget = isLocalHostTarget(),
+  domain = LAUNCHD_DOMAIN,
+  plist = MCP_LAUNCH_AGENT_PLIST,
+  exists = fs.existsSync,
+  run = spawnSync,
+  readState = () => readMcpLaunchdDisabledState({ localTarget, domain, run }),
+} = {}) {
+  if (!localTarget || !domain || !plist || !exists(plist) || !automaticRecoveryAllowed(readState())) {
     return false;
   }
   const launchctlOptions = {
     stdio: "ignore",
     timeout: 15000,
   };
-  spawnSync("launchctl", ["bootstrap", LAUNCHD_DOMAIN, MCP_LAUNCH_AGENT_PLIST], launchctlOptions);
-  spawnSync("launchctl", ["enable", `${LAUNCHD_DOMAIN}/${MCP_LABEL}`], launchctlOptions);
-  const kickstart = spawnSync("launchctl", ["kickstart", `${LAUNCHD_DOMAIN}/${MCP_LABEL}`], launchctlOptions);
-  return kickstart.status === 0 || launchdLoaded();
+  run("launchctl", ["bootstrap", domain, plist], launchctlOptions);
+  // An operator may disable the job while bootstrap is pending. Never enable
+  // it here: maintenance disable is an operator-owned boundary.
+  if (!automaticRecoveryAllowed(readState())) return false;
+  const kickstart = run("launchctl", ["kickstart", `${domain}/${MCP_LABEL}`], launchctlOptions);
+  return kickstart.status === 0 || run("launchctl", ["print", `${domain}/${MCP_LABEL}`], {
+    stdio: "ignore",
+    timeout: 5000,
+  }).status === 0;
 }
 
 function startViaDarwinLaunchd() {
@@ -290,20 +343,32 @@ async function waitForLaunchable(timeoutMs = 30000) {
   return await launchableOk();
 }
 
-async function ensureHttp() {
-  if (await launchableOk()) {
+export async function ensureHttp({
+  action = ACTION,
+  launchable = launchableOk,
+  wait = waitForLaunchable,
+  localTarget = isLocalHostTarget,
+  readState = readMcpLaunchdDisabledState,
+  startLaunchd = startViaDarwinLaunchd,
+  startDetached = spawnDetachedRunner,
+} = {}) {
+  if (await launchable()) {
     return true;
   }
-  if (await waitForLaunchable(3000)) {
+  if (await wait(3000)) {
     return true;
   }
-  if (startViaDarwinLaunchd() && (await waitForLaunchable(20000))) {
+  if (!localTarget()) return await wait(30000);
+  // Watch recovery must respect explicit maintenance and must not guess when
+  // launchd state cannot be read. Manual open/start retains its existing path.
+  if (action === "watch" && !automaticRecoveryAllowed(readState())) return false;
+  if (startLaunchd() && (await wait(20000))) {
     return true;
   }
-  if (isLocalHostTarget()) {
-    spawnDetachedRunner();
-  }
-  return await waitForLaunchable(30000);
+  // Recheck after the readiness wait: the operator can disable the job during it.
+  if (action === "watch" && !automaticRecoveryAllowed(readState())) return false;
+  startDetached();
+  return await wait(30000);
 }
 
 async function collectOfficeStatus() {

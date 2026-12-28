@@ -1,3 +1,4 @@
+import { isGeminiApiEnabled } from "../litellm_proxy_probe.js";
 import http from "node:http";
 import { createHash, createPublicKey, randomUUID, verify as verifySignature } from "node:crypto";
 import dns from "node:dns/promises";
@@ -635,7 +636,7 @@ async function applyLiveRuntimeSignalsToOfficeGuiSnapshot(payload: unknown, opti
   return record;
 }
 
-function applyRealtimeSignalsToOfficeSnapshot(
+export function applyRealtimeSignalsToOfficeSnapshot(
   snapshot: OfficeSnapshotPayload | null,
   input: {
     generatedAt: string;
@@ -696,12 +697,15 @@ function applyRealtimeSignalsToOfficeSnapshot(
       metadata.litellm_proxy && typeof metadata.litellm_proxy === "object" && !Array.isArray(metadata.litellm_proxy)
         ? (metadata.litellm_proxy as Record<string, unknown>)
         : {};
-    const vertexAdcMode =
+    const vertexMetadata =
       clientId === "gemini-cli" &&
       (String(metadata.auth_mode ?? "").trim().toLowerCase() === "vertex-ai-adc" ||
         metadata.adc_present === true ||
         Object.keys(litellmProxy).length > 0);
-    if (status === "connected") counts.connected += 1;
+    const vertexAdcMode = isGeminiApiEnabled() && vertexMetadata;
+    const retiredVertex = vertexMetadata && !isGeminiApiEnabled();
+    if (retiredVertex) { /* Old gateway status does not establish current CLI readiness. */ }
+    else if (status === "connected") counts.connected += 1;
     else if (status === "configured") counts.configured += 1;
     else if (status === "disconnected") counts.disconnected += 1;
     else if (status === "unavailable") counts.unavailable += 1;
@@ -719,7 +723,15 @@ function applyRealtimeSignalsToOfficeSnapshot(
           actions: string[];
         }
       | null = null;
-    if (diagnosticsStale) {
+    if (retiredVertex) {
+      signal = {
+        state: "sleeping",
+        activity: `${displayName} CLI status unverified`,
+        detail: "Legacy API gateway is retired; previous proxy health does not verify the CLI or IDE.",
+        location: "sofa",
+        actions: ["ops", "configured"],
+      };
+    } else if (diagnosticsStale) {
       signal = {
         state: "sleeping",
         activity: `${displayName} bridge diagnostics stale`,

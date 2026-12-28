@@ -91,7 +91,7 @@ async function main() {
 Run this independently on each host that should request MASTER-MOLD access. The script creates a local Ed25519 host identity under ~/.master-mold/identity, stages the public key with the main Mac, and leaves approval operator-controlled in Agent Office.`);
     return;
   }
-  const server = argValue("server", process.env.MASTER_MOLD_MAIN_URL || "http://10.1.2.54:8787");
+  const server = argValue("server", process.env.MASTER_MOLD_MAIN_URL || "http://192.0.2.33:8787");
   const repoRoot = argValue("workspace-root", process.cwd());
   const hostname = argValue("hostname", os.hostname());
   const hostId = argValue("host-id", hostname.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));

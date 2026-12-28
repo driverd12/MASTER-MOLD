@@ -41,6 +41,41 @@ Client endpoint:
 
 For raw client configs, set `MCP_HTTP`, `MCP_HTTP_BEARER_TOKEN`, and any other variables in the client's JSON `env` object. Do not rely on bash-only `VAR=value command` prefixes on Windows.
 
+On macOS, `scripts/codex_mcp_stdio.sh` loads the repository environment and runs
+the Node entrypoint supplied in its arguments. Pass
+`scripts/provider_stdio_bridge.mjs` to connect a STDIO-only client to the shared
+HTTP runtime. This explicit bridge is pinned to `MCP_PROXY_TRANSPORT=http` after
+dotenv loading, so upstream failure cannot spawn a private fallback server.
+Without an entrypoint argument,
+the launcher retains its single-client behavior and starts `dist/server.js`.
+Changing a client configuration or launcher affects its next connection; an
+already-running direct STDIO server must reconnect before it uses the proxy.
+The HTTP launcher only reaps orphan server processes during startup; a restart
+preserves servers still owned by live IDE clients.
+Maintenance also persists its resolved runtime settings, including disabled
+worker launch, task recovery, goal autorun and self-drive flags, so a process
+restart restores the operator's bounded execution contract. Explicit startup
+bootstrap/maintenance convergence remains separately controlled by the existing
+`MCP_AUTONOMY_*_ON_START` settings.
+The launchd keepalive reads the enabled shared runtime configuration before
+running maintenance, preserves its flags, and fails closed if configuration is
+unavailable. Disabling task retry also disables stale-daemon catch-up.
+
+Pass `permission_profile: "bounded_execute"` explicitly to objective intake
+when that matches the authorized scope. Intake now persists the declared
+profile. Completion reports continue only execution-mode goals; `observe`,
+`recommend` and `stage` remain non-executing even when old workflow flags ask
+for continuation.
+
+For routine agent health reads, call `office.snapshot` with
+`response_mode: "compact"` and optionally `max_response_bytes` (2,048–65,536;
+default 12,288). The result retains task counts, maintenance state and bounded
+task summaries. `response_contract` reports omitted history, truncated paths,
+omitted sections and the exact returned UTF-8 byte count. Full responses remain
+the default for existing Office/GUI clients; request `response_mode: "full"`
+when raw detail is needed. A compact response's omitted section is unknown,
+not evidence of health or absence.
+
 ## Generic MCP JSON Template (STDIO)
 
 Many clients accept a config object like this:

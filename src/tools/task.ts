@@ -134,8 +134,17 @@ export const taskCreateSchema = z.object({
 });
 
 export const taskListSchema = z.object({
+  task_id: z.string().trim().min(1).max(200).optional(),
+  source: z.string().trim().min(1).max(200).optional(),
   status: taskStatusSchema.optional(),
   limit: z.number().int().min(1).max(500).optional(),
+});
+
+export const taskCollectSchema = z.object({
+  plan_id: z.string().min(1).max(200),
+  task_ids: z.array(z.string().min(1).max(200)).min(1).max(16)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate task IDs"),
+  timeout_ms: z.number().int().min(0).max(5000).default(0),
 });
 
 export const taskTimelineSchema = z.object({
@@ -938,14 +947,38 @@ function selectTaskForWorkerClaim(storage: Storage, workerId: string, requestedT
 
 export function taskList(storage: Storage, input: z.infer<typeof taskListSchema>) {
   const tasks = storage.listTasks({
+    task_id: input.task_id,
+    source: input.source,
     status: input.status,
     limit: input.limit ?? 100,
   });
   return {
+    ...(input.task_id ? { task_id_filter: input.task_id } : {}),
+    ...(input.source ? { source_filter: input.source } : {}),
     status_filter: input.status ?? null,
     count: tasks.length,
     tasks,
   };
+}
+
+export async function taskCollect(storage: Storage, input: z.infer<typeof taskCollectSchema>) {
+  const deadline = performance.now() + input.timeout_ms;
+  for (;;) {
+    const tasks = storage.collectPlanTasks(input.plan_id, input.task_ids);
+    const unavailable = tasks.some((task) => task.status === "not_found_in_plan");
+    const pending = tasks.some((task) => task.status === "pending" || task.status === "running");
+    const remaining = deadline - performance.now();
+    if (unavailable || !pending || remaining <= 0) {
+      return {
+        plan_id: input.plan_id,
+        state: unavailable ? "unavailable" : pending ? "pending" : "settled",
+        timed_out: !unavailable && pending && input.timeout_ms > 0 && remaining <= 0,
+        tasks,
+      };
+    }
+    // One shared deadline for the batch. Yield to workers publishing results.
+    await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
+  }
 }
 
 export function taskTimeline(storage: Storage, input: z.infer<typeof taskTimelineSchema>) {

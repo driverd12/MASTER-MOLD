@@ -207,6 +207,7 @@ load_launchd() {
   printf 'launchd_load=loaded\n'
 }
 
+[[ "${TRICHAT_GEMINI_API_ENABLED:-0}" == "1" ]] || fail "Gemini API/Vertex gateway is retired. Legacy installation requires explicit TRICHAT_GEMINI_API_ENABLED=1; IDE MCP integration does not need it."
 require_value "--project-id" "${PROJECT_ID}"
 require_value "--model" "${MODEL_ID}"
 require_value "--port" "${PORT}"

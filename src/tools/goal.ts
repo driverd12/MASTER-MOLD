@@ -2234,6 +2234,12 @@ async function executeGoalAutorunPass(
   let compactedCount = 0;
 
   for (const goal of candidates) {
+    // Record-only intake must remain non-dispatching on later daemon ticks too.
+    if (["observe", "recommend", "stage"].includes(goal.autonomy_mode)) {
+      skippedCount += 1;
+      results.push({ goal_id: goal.goal_id, action: "skipped", reason: "autonomy_mode_not_executable" });
+      continue;
+    }
     const source = {
       source_client: input.source_client,
       source_model: input.source_model,

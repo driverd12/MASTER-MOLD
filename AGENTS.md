@@ -1,6 +1,6 @@
 # Agent Office Mission
 
-This repository is the foundation layer for Dan Driver's local-first agent office.
+This repository is the foundation layer for Operator's local-first agent office.
 
 ## Primary Goal
 
@@ -65,7 +65,8 @@ Do not invent a second ingress path for shell, office, or external clients.
 - Sidecar prompts and replies should stay short and structured so Codex can rehydrate critique and next actions back into MCP memory instead of leaving reasoning stranded in a terminal.
 
 **Health checks (call these before assuming something is broken):**
-- `health.tools`, `health.storage`, `health.litellm_proxy`, `migration.status`
+- `health.tools`, `health.storage`, `migration.status`
+- `health.litellm_proxy` is only relevant to an explicitly enabled legacy gateway operation (`TRICHAT_GEMINI_API_ENABLED=1`); do not require or probe that gateway during ordinary IDE/MCP work.
 - `trichat.autopilot` `{"action":"status"}`, `trichat.tmux_controller` `{"action":"status"}`
 - `pack.hooks.list`, `trichat.summary`
 
@@ -112,10 +113,11 @@ Try in this order before escalating to remote/hosted providers:
 Local Ollama/MLX is the cheap first-pass lane. Escalate to hosted bridges only when an objective explicitly asks for them, an explicit bridge agent override is present, or the local lane cannot meet the evidence bar.
 
 **Gemini/Gemma infrastructure:**
-- Gemini routes through the local LiteLLM proxy at `http://127.0.0.1:4000`, with config at `~/.gemini/proxy/config.yaml`.
-- The proxy is host-local and authenticated with the operator's own Google ADC/browser OAuth credentials. Do not commit project IDs, ADC JSON, API keys, or personal quota settings.
-- Current roster support expects 53 proxy endpoints total: 15 `gemini-2.5-pro`, 22 `gemini-2.5-flash`, 14 `gemini-router`, and 2 Ollama Gemma entries. `health.litellm_proxy`, `provider.bridge`, `kernel.summary`, and `office.snapshot` should report live health instead of assuming readiness.
-- LiteLLM uses usage-based routing so Gemini can cut over to another healthy region when a region is rate-limited. MASTER-MOLD observes this state only; launchd owns restarting the proxy.
+- Gemini API/Vertex/LiteLLM is retired by default. Only `TRICHAT_GEMINI_API_ENABLED=1` explicitly enables the legacy lane; keys, ADC files, project settings, and endpoint variables alone do not enable it.
+- Antigravity and other IDEs connect as inbound MCP clients to the shared authenticated HTTP service. Their connection does not require LiteLLM or establish an outbound Gemini adapter. Preserve the existing IDE transport and unrelated provider routes.
+- The optional Gemini CLI bridge remains independent. Default `auto` mode stays on the CLI path, and CLI failure must not silently fall back to a hosted API.
+- Do not expect a fixed proxy endpoint count or treat the retired lane as an outage. Legacy health audits may contact cloud models and consume quota; perform them only for an explicitly requested legacy operation. See `docs/GEMINI_VERTEX_LITELLM.md`.
+- Do not commit project IDs, ADC JSON, API keys, or personal quota settings, and do not remove independently owned proxy services or credentials as an incidental health repair.
 - `gemma-local` is a default roster agent backed by Ollama models `gemma3:4b` and `gemma3:12b`; show it ready only when Ollama/model probes confirm availability.
 
 **Client role boundaries:**

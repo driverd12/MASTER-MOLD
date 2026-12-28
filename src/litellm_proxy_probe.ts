@@ -21,6 +21,9 @@ export type LiteLlmProxyConfigSummary = {
 };
 
 export type LiteLlmProxyHealth = {
+  retired?: boolean;
+  required?: boolean;
+  probed?: boolean;
   endpoint: string;
   healthy: boolean;
   degraded: boolean;
@@ -43,6 +46,49 @@ export type LiteLlmProxyHealth = {
   unhealthy_model_region_counts?: Record<string, number>;
   config_path?: string;
 };
+
+// This legacy model gateway is not required by inbound IDE/MCP clients.
+// Credentials or a leftover proxy URL must never opt an operator back in.
+export function isGeminiApiEnabled() {
+  return String(process.env.TRICHAT_GEMINI_API_ENABLED ?? "").trim() === "1";
+}
+
+export function isRetiredGeminiGatewayBackend(backend: {
+  provider: string;
+  model_id: string;
+  endpoint?: string | null;
+  metadata?: Record<string, unknown>;
+}) {
+  if (isGeminiApiEnabled() || backend.provider !== "google" || !/(?:^|\/)gemini(?:[-/]|$)/i.test(backend.model_id)) return false;
+  // The established CLI bridge has no HTTP endpoint and executes through the
+  // guarded child adapter. A custom API URL or missing source tag is not an opt-in.
+  const cliBridge = !backend.endpoint && backend.metadata?.bridge_client_id === "gemini-cli" &&
+    backend.metadata?.bridge_agent_id === "gemini";
+  return !cliBridge;
+}
+
+export function isRetiredGeminiGatewayDiagnostic(diagnostic?: {
+  client_id: string;
+  metadata?: Record<string, unknown>;
+} | null) {
+  if (isGeminiApiEnabled() || diagnostic?.client_id !== "gemini-cli") return false;
+  const metadata = diagnostic.metadata ?? {};
+  return metadata.auth_mode === "vertex-ai-adc" || metadata.adc_present === true ||
+    Boolean(metadata.litellm_proxy && typeof metadata.litellm_proxy === "object");
+}
+
+export function summarizeLiteLlmProxyMaintenance(health: LiteLlmProxyHealth) {
+  if (health.retired) return { action: "litellm.proxy.retired", attention: [] as string[] };
+  const attention: string[] = [];
+  if (health.healthy !== true) {
+    attention.push(`litellm_proxy.down:${health.error ?? "proxy unreachable"}`);
+  } else if (typeof health.unhealthy_count === "number" && health.unhealthy_count > 0) {
+    const models = Object.entries(health.unhealthy_model_region_counts ?? {})
+      .filter(([, count]) => count > 0).map(([model, count]) => `${model}:${count}`).join(",");
+    attention.push(`litellm_proxy.degraded_endpoints:${health.unhealthy_count}${models ? `:${models}` : ""}`);
+  }
+  return { action: "litellm.proxy.health", attention };
+}
 
 function readEnvString(name: string) {
   const value = String(process.env[name] ?? "").trim();
@@ -322,6 +368,24 @@ export function probeLiteLlmProxyHealth(
   } = {}
 ): LiteLlmProxyHealth {
   const endpoint = normalizeBaseUrl(options.endpoint ?? resolveLiteLlmProxyEndpoint());
+  if (!isGeminiApiEnabled()) {
+    return {
+      retired: true,
+      required: false,
+      probed: false,
+      endpoint,
+      healthy: false,
+      degraded: false,
+      checked_at: new Date().toISOString(),
+      error: null,
+      readiness_status: "retired",
+      healthy_count: null,
+      unhealthy_count: null,
+      total_endpoint_count: 0,
+      routing_strategy: null,
+      model_region_counts: {},
+    };
+  }
   const config = readLiteLlmProxyConfigSummary(options.config_path);
   const timeoutMs = Math.max(250, Math.min(options.timeout_ms ?? 2500, 3000));
   const endpointAuditTimeoutMs = Math.max(250, Math.min(options.endpoint_audit_timeout_ms ?? timeoutMs, 3000));
@@ -347,6 +411,9 @@ export function probeLiteLlmProxyHealth(
     (typeof unhealthyCount === "number" ? unhealthyCount : 0);
 
   return {
+    retired: false,
+    required: true,
+    probed: true,
     endpoint,
     healthy,
     degraded,
@@ -370,4 +437,3 @@ export function probeLiteLlmProxyHealth(
     config_path: config.config_path,
   };
 }
-

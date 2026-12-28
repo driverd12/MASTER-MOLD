@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { probeLiteLlmProxyHealth, readLiteLlmProxyConfigSummary } from "../litellm_proxy_probe.js";
+import { isGeminiApiEnabled, isRetiredGeminiGatewayDiagnostic, probeLiteLlmProxyHealth, readLiteLlmProxyConfigSummary } from "../litellm_proxy_probe.js";
 import {
   evaluateFeatureFlag,
   listToolCatalogEntries,
@@ -250,7 +250,9 @@ type ModelRouterSummary = {
 
 type ModelInfrastructureSummary = {
   litellm_proxy: {
-    status: "up" | "degraded" | "down" | "unknown";
+    status: "up" | "degraded" | "down" | "unknown" | "retired";
+    required: boolean;
+    probed: boolean;
     endpoint: string | null;
     healthy: boolean | null;
     degraded: boolean;
@@ -1637,8 +1639,10 @@ function summarizeModelInfrastructure(params: {
   );
   const geminiMetadata = readInfrastructureRecord(geminiDiagnostic?.metadata);
   const proxyMetadata = readInfrastructureRecord(geminiMetadata.litellm_proxy);
+  const apiEnabled = isGeminiApiEnabled();
   const liveProxyEnabled = String(process.env.TRICHAT_LITELLM_SUMMARY_LIVE_PROBE ?? "1").trim() !== "0";
   const liveProxyHealth = (() => {
+    if (!apiEnabled) return probeLiteLlmProxyHealth();
     if (!liveProxyEnabled) {
       return null;
     }
@@ -1649,11 +1653,12 @@ function summarizeModelInfrastructure(params: {
     }
   })();
   const proxySource = liveProxyHealth ? readInfrastructureRecord(liveProxyHealth) : proxyMetadata;
-  const proxyHealthy = readInfrastructureBoolean(proxySource.healthy);
+  const proxyHealthy = apiEnabled ? readInfrastructureBoolean(proxySource.healthy) : null;
   const proxyDegraded = proxySource.degraded === true;
   const healthyCount = readInfrastructureNumber(proxySource.healthy_count);
   const unhealthyCount = readInfrastructureNumber(proxySource.unhealthy_count);
   const proxyConfigSummary = (() => {
+    if (!apiEnabled) return null;
     try {
       return readLiteLlmProxyConfigSummary();
     } catch {
@@ -1661,7 +1666,7 @@ function summarizeModelInfrastructure(params: {
     }
   })();
   const proxyStatus: ModelInfrastructureSummary["litellm_proxy"]["status"] =
-    proxyHealthy === true && (proxyDegraded || (unhealthyCount ?? 0) > 0)
+    !apiEnabled ? "retired" : proxyHealthy === true && (proxyDegraded || (unhealthyCount ?? 0) > 0)
       ? "degraded"
       : proxyHealthy === true
         ? "up"
@@ -1720,6 +1725,8 @@ function summarizeModelInfrastructure(params: {
   return {
     litellm_proxy: {
       status: proxyStatus,
+      required: apiEnabled,
+      probed: apiEnabled && liveProxyHealth !== null,
       endpoint: readString(proxySource.endpoint) ?? routerProxyEndpoint,
       healthy: proxyHealthy,
       degraded: proxyDegraded,
@@ -2673,7 +2680,14 @@ export function kernelSummary(
           };
         })();
   const providerBridgeEntries = Array.isArray(providerBridgeDiagnostics.diagnostics)
-    ? providerBridgeDiagnostics.diagnostics
+    ? providerBridgeDiagnostics.diagnostics.map((entry) => isRetiredGeminiGatewayDiagnostic(entry)
+        ? {
+            ...entry,
+            status: "configured" as const,
+            connected: false,
+            detail: "Legacy Gemini API gateway retired; current CLI readiness is unverified.",
+          }
+        : entry)
     : [];
   const providerBridgeAgeSeconds = ageSeconds(
     typeof providerBridgeDiagnostics.generated_at === "string" ? providerBridgeDiagnostics.generated_at : null

@@ -46,13 +46,13 @@ Prereq: Dan grants access to the `MASTER-MOLD Federation` 1Password vault and gi
 brew install --cask 1password-cli
 
 export MASTER_MOLD_FEDERATION_SHARED_BEARER_TOKEN="$(
-  op read 'op://MASTER-MOLD Federation/MASTER-MOLD MCP - dans-macbook-pro - dan.driver/MCP_HTTP_BEARER_TOKEN'
+  op read 'op://MASTER-MOLD Federation/MASTER-MOLD MCP - worker-a - operator/MCP_HTTP_BEARER_TOKEN'
 )"
 
 npm run federation:secrets:bootstrap -- \
   --vault "MASTER-MOLD Federation" \
   --host-id "<your-stable-host-id>" \
-  --peers "<dan-peer-url>" \
+  --peers "<coordinator-peer-url>" \
   --write-env \
   --require-1password
 
@@ -63,7 +63,7 @@ Request approval from Dan's peer:
 
 ```bash
 node scripts/request_remote_access.mjs \
-  --server "<dan-peer-url>" \
+  --server "<coordinator-peer-url>" \
   --host-id "<your-stable-host-id>" \
   --workspace-root "$PWD" \
   --identity-key-path ~/.master-mold/identity/<your-stable-host-id>-ed25519.pem

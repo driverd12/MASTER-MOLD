@@ -3,7 +3,7 @@ set -euo pipefail
 
 SHORT_NAME="${1:-mcagent}"
 FULL_NAME="${2:-MC Agent}"
-OWNER_USER="${3:-dan.driver}"
+OWNER_USER="${3:-operator}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "error: must run as root" >&2

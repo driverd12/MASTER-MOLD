@@ -492,6 +492,7 @@ test("provider.bridge diagnose marks Gemini connected when Vertex ADC and LiteLL
   fs.writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "test" }, null, 2));
 
   const envPatch = {
+    TRICHAT_GEMINI_API_ENABLED: "1",
     ANAMNESIS_HUB_DB_PATH: path.join(tempDir, "hub.sqlite"),
     HOME: homeDir,
     PATH: `${binDir}:${process.env.PATH || ""}`,
@@ -588,6 +589,7 @@ test("provider.bridge diagnose trusts LiteLLM readiness when endpoint inventory 
   fs.writeFileSync(adcPath, JSON.stringify({ type: "authorized_user", client_id: "test" }, null, 2));
 
   const envPatch = {
+    TRICHAT_GEMINI_API_ENABLED: "1",
     ANAMNESIS_HUB_DB_PATH: path.join(tempDir, "hub.sqlite"),
     HOME: homeDir,
     PATH: `${binDir}:${process.env.PATH || ""}`,

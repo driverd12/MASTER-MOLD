@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { probeLocalOllamaBackend, setLocalOllamaModelResidency } from "../local_backend_probe.js";
-import { probeLiteLlmProxyHealth } from "../litellm_proxy_probe.js";
+import { probeLiteLlmProxyHealth, summarizeLiteLlmProxyMaintenance } from "../litellm_proxy_probe.js";
 import { probeLocalMlxBackend } from "../local_mlx_backend_probe.js";
 import { captureLocalHostProfile, deriveLocalExecutionBudget, isLocalHostSafeForAutonomyEval } from "../local_host_profile.js";
 import { summarizeDesktopControlState } from "../desktop_control_plane.js";
@@ -1617,6 +1617,16 @@ function buildFastStatus(
   };
 }
 
+export function shouldRunTaskAutoRetryCatchup(
+  enabled: boolean | undefined,
+  failedCount: number,
+  status: Record<string, unknown>
+) {
+  return enabled !== false && failedCount > 0 && readBoolean(status.running) === true &&
+    isoAgeSeconds(readString(status.last_tick_at)) >
+      Math.max(readNumber(asRecord(status.config).interval_seconds) ?? 60, 30);
+}
+
 async function executeAutonomyMaintainPass(
   storage: Storage,
   invokeTool: InvokeTool,
@@ -1755,18 +1765,9 @@ async function executeAutonomyMaintainPass(
       timeout_ms: input.fast === true ? 1500 : 2500,
       endpoint_audit_timeout_ms: input.fast === true ? 1500 : 2500,
     });
-    actions.push("litellm.proxy.health");
-    if (liteLlmProxyHealth.healthy !== true) {
-      attention.push(`litellm_proxy.down:${liteLlmProxyHealth.error ?? "proxy unreachable"}`);
-    } else if (typeof liteLlmProxyHealth.unhealthy_count === "number" && liteLlmProxyHealth.unhealthy_count > 0) {
-      const degradedModels = Object.entries(liteLlmProxyHealth.unhealthy_model_region_counts ?? {})
-        .filter(([, count]) => typeof count === "number" && count > 0)
-        .map(([model, count]) => `${model}:${count}`)
-        .join(",");
-      attention.push(
-        `litellm_proxy.degraded_endpoints:${liteLlmProxyHealth.unhealthy_count}${degradedModels ? `:${degradedModels}` : ""}`
-      );
-    }
+    const proxySignal = summarizeLiteLlmProxyMaintenance(liteLlmProxyHealth);
+    actions.push(proxySignal.action);
+    attention.push(...proxySignal.attention);
   } catch (error) {
     attention.push(`litellm_proxy.probe_failed:${error instanceof Error ? error.message : String(error)}`);
   }
@@ -1863,12 +1864,7 @@ async function executeAutonomyMaintainPass(
       })
     );
     actions.push("task.auto_retry.start");
-  } else if (
-    taskSummary.counts.failed > 0 &&
-    readBoolean(taskAutoRetryStatus.running) === true &&
-    isoAgeSeconds(readString(taskAutoRetryStatus.last_tick_at)) >
-      Math.max(readNumber(asRecord(taskAutoRetryStatus.config).interval_seconds) ?? 60, 30)
-  ) {
+  } else if (shouldRunTaskAutoRetryCatchup(input.start_task_auto_retry_daemon, taskSummary.counts.failed, taskAutoRetryStatus)) {
     taskAutoRetryStatus = asRecord(
       await invokeTool("task.auto_retry", {
         action: "run_once",
@@ -2312,6 +2308,8 @@ async function executeAutonomyMaintainPass(
             tmux_target_queue_per_worker: localExecutionBudget.tmux_target_queue_per_worker,
             memory_free_percent: localProfile.memory_free_percent,
             swap_used_gb: localProfile.swap_used_gb,
+            memory_pressure: localProfile.memory_pressure,
+            swapouts_quiet_verified: localProfile.swapouts_quiet_verified,
             accelerator_kind: localProfile.accelerator_kind,
             gpu_model: localProfile.gpu_model,
             gpu_api: localProfile.gpu_api,
@@ -2351,19 +2349,17 @@ async function executeAutonomyMaintainPass(
     let backendTags = [...normalizeStringArray(backend.tags)];
     let recommendedParallelRequests = localProfile.max_local_model_concurrency;
     if (backend.provider === "ollama" && readString(backend.endpoint)) {
+      const retainedSwapHeadroom = hasRetainedSwapHeadroom(localProfile);
+      const releaseForPressure = localProfile.thermal_pressure === "serious" ||
+        localProfile.thermal_pressure === "critical" || localProfile.memory_free_percent < 18 ||
+        (localProfile.swap_used_gb >= 4 && !retainedSwapHeadroom);
+      const benchmark = probeBenchmarkDue && localProfile.health_state === "healthy" && !releaseForPressure;
       let probe = await probeLocalOllamaBackend({
         endpoint: backend.endpoint!,
         model_id: backend.model_id,
-        benchmark: probeBenchmarkDue,
+        benchmark,
       });
-      const retainedSwapHeadroom = hasRetainedSwapHeadroom(localProfile);
-      const activeSwapPressure = localProfile.swap_used_gb >= 4 && !retainedSwapHeadroom;
-      const shouldUnload =
-        probe.model_loaded === true &&
-        (localProfile.thermal_pressure === "serious" ||
-          localProfile.thermal_pressure === "critical" ||
-          localProfile.memory_free_percent < 18 ||
-          activeSwapPressure);
+      const shouldUnload = probe.model_loaded === true && releaseForPressure;
       const shouldPrewarm =
         probe.model_loaded !== true &&
         probe.service_ok &&
@@ -2390,7 +2386,7 @@ async function executeAutonomyMaintainPass(
           probe = await probeLocalOllamaBackend({
             endpoint: backend.endpoint!,
             model_id: backend.model_id,
-            benchmark: probeBenchmarkDue,
+            benchmark: shouldPrewarm && benchmark,
           });
         } else if (residencyAction.error) {
           attention.push(`model.router.${backend.backend_id}.${shouldUnload ? "unload" : "prewarm"}_failed`);
@@ -2860,6 +2856,7 @@ async function executeAutonomyMaintainPass(
 
   const nextState = storage.setAutonomyMaintainState({
     enabled: true,
+    runtime_config: { ...autonomyMaintainRuntime.config },
     local_host_id: input.local_host_id,
     interval_seconds: input.interval_seconds,
     learning_review_interval_seconds: input.learning_review_interval_seconds,
@@ -3086,6 +3083,8 @@ export function initializeAutonomyMaintainDaemon(storage: Storage, invokeTool: I
 
   autonomyMaintainRuntime.config = resolveAutonomyMaintainConfig(
     {
+      ...persisted.runtime_config,
+      local_host_id: persisted.local_host_id,
       interval_seconds: persisted.interval_seconds,
       learning_review_interval_seconds: persisted.learning_review_interval_seconds,
       enable_self_drive: persisted.enable_self_drive,
@@ -3190,6 +3189,7 @@ export async function autonomyMaintain(
           const current = storage.getAutonomyMaintainState() ?? buildDefaultState(input);
           storage.setAutonomyMaintainState({
             enabled: true,
+            runtime_config: { ...autonomyMaintainRuntime.config },
             local_host_id: autonomyMaintainRuntime.config.local_host_id,
             interval_seconds: autonomyMaintainRuntime.config.interval_seconds,
             learning_review_interval_seconds: autonomyMaintainRuntime.config.learning_review_interval_seconds,

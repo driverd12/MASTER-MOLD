@@ -12,16 +12,16 @@ import {
 test("resolveFederationHostIdentity prefers existing durable identity over .local hostname", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "master-mold-federation-host-identity-"));
   try {
-    fs.writeFileSync(path.join(tempDir, "dans-macbook-pro-ed25519.pem"), "private");
+    fs.writeFileSync(path.join(tempDir, "worker-a-ed25519.pem"), "private");
 
     const resolved = resolveFederationHostIdentity({
       identityDir: tempDir,
-      hostname: "Dans-MacBook-Pro.local",
+      hostname: "Worker-A.local",
     });
 
-    assert.equal(resolved.hostId, "dans-macbook-pro");
+    assert.equal(resolved.hostId, "worker-a");
     assert.equal(resolved.source, "hostname-without-local");
-    assert.equal(resolved.identityKeyPath, path.join(tempDir, "dans-macbook-pro-ed25519.pem"));
+    assert.equal(resolved.identityKeyPath, path.join(tempDir, "worker-a-ed25519.pem"));
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

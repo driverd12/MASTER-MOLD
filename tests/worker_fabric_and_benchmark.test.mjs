@@ -472,6 +472,67 @@ test("benchmark.run isolated MCP smoke commands can self-heal missing dist outpu
   }
 });
 
+test("control-plane smoke builds committed sources with private output, state and local host", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-local-control-test-"));
+  const project = path.join(root, "project");
+  fs.mkdirSync(project);
+  run("git init -q && git config user.email fixture@example.com && git config user.name fixture", project);
+  fs.writeFileSync(path.join(project, "version"), "committed");
+  run("git add version && git commit -qm fixture", project);
+  fs.writeFileSync(path.join(project, "version"), "dirty");
+  fs.mkdirSync(path.join(project, "dist"));
+  fs.writeFileSync(path.join(project, "dist", "output"), "live");
+  fs.writeFileSync(path.join(project, ".env"), "EXAMPLE=live");
+  const session = await openClient({
+    ANAMNESIS_HUB_DB_PATH: path.join(root, "control.sqlite"),
+    MCP_HUB_DB_PATH: path.join(root, "unused.sqlite"),
+    EXAMPLE_INHERITED_PROVIDER: "test-only",
+    MCP_BACKGROUND_OWNER: "0",
+  });
+  let counter = 0;
+  const mutation = () => nextMutation(path.basename(root), "local-smoke", () => counter++);
+  try {
+    await callTool(session.client, "benchmark.suite_upsert", {
+      mutation: mutation(), suite_id: "autonomy.smoke.local", title: "Smoke fixture",
+      objective: "Prove case environment isolation", project_dir: project, isolation_mode: "git_worktree",
+      cases: [{
+        case_id: "isolated", title: "Private sources and files",
+        command: [
+          'test "$(cat version)" = committed',
+          'test ! -e dist && test ! -e .env && test -z "$EXAMPLE_INHERITED_PROVIDER"',
+          'test "$ANAMNESIS_HUB_DB_PATH" = "$PWD/data/hub.sqlite"',
+          'test "$MCP_HUB_DB_PATH" = "$ANAMNESIS_HUB_DB_PATH" && test "$DOTENV_CONFIG_PATH" = /dev/null',
+          'mkdir -p data dist && echo fresh > "$ANAMNESIS_HUB_DB_PATH" && echo built > dist/output',
+        ].join(" && "),
+      }],
+    });
+    const request = { suite_id: "autonomy.smoke.local", candidate_label: "fixture" };
+    const result = await callTool(session.client, "benchmark.run", { ...request, mutation: mutation(), host_id: "local" });
+    assert.equal(result.ok, true);
+    assert.equal(result.case_results.length, 1);
+    assert.equal(fs.existsSync(result.case_results[0].workspace), false);
+    assert.equal(fs.readFileSync(path.join(project, "dist", "output"), "utf8"), "live");
+    assert.equal(fs.readFileSync(path.join(project, "version"), "utf8"), "dirty");
+    const missing = await session.client.callTool({
+      name: "benchmark.run", arguments: { ...request, mutation: mutation(), host_id: "absent" },
+    });
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /No eligible local host/);
+    await callTool(session.client, "benchmark.suite_upsert", {
+      mutation: mutation(), suite_id: "autonomy.smoke.local", title: "Timeout fixture",
+      objective: "Bound the child process group", project_dir: project, isolation_mode: "git_worktree",
+      cases: [{ case_id: "timeout", title: "Slow child", timeout_seconds: 5, command: "sleep 60 & wait" }],
+    });
+    const expired = await callTool(session.client, "benchmark.run", { ...request, mutation: mutation(), host_id: "local" });
+    assert.equal(expired.ok, false);
+    assert.ok(expired.case_results[0].duration_ms < 30_000);
+    assert.equal(fs.existsSync(expired.case_results[0].workspace), false);
+  } finally {
+    await session.client.close().catch(() => {});
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function openClient(extraEnv) {
   const transport = new StdioClientTransport({
     command: "node",

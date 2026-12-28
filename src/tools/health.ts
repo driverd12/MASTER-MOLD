@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { z } from "zod";
 import { Storage } from "../storage.js";
-import { probeLiteLlmProxyHealth, type LiteLlmProxyHealth } from "../litellm_proxy_probe.js";
+import { isGeminiApiEnabled, probeLiteLlmProxyHealth, resolveLiteLlmProxyEndpoint, type LiteLlmProxyHealth } from "../litellm_proxy_probe.js";
 
 export const healthToolsSchema = z.object({});
 export const healthStorageSchema = z.object({});
@@ -54,6 +54,27 @@ export function healthLiteLlmProxy(
     probe?: () => LiteLlmProxyHealth;
   } = {}
 ) {
+  if (!isGeminiApiEnabled()) {
+    return {
+      ok: true,
+      status: "retired",
+      required: false,
+      probed: false,
+      endpoint: resolveLiteLlmProxyEndpoint(),
+      checked_at: null,
+      error: null,
+      healthy_count: null,
+      unhealthy_count: null,
+      total_endpoint_count: 0,
+      routing_strategy: null,
+      model_region_counts: {},
+      inventory_available: false,
+      service_healthy: null,
+      health_http: null,
+      health_path: null,
+      reason: "The Gemini API/Vertex gateway is retired. Inbound IDE/MCP clients do not require it.",
+    };
+  }
   const health = options.probe ? options.probe() : probeLiteLlmProxyHealth({ timeout_ms: 2500 });
   const healthyCount = typeof health.healthy_count === "number" ? health.healthy_count : null;
   const unhealthyCount = typeof health.unhealthy_count === "number" ? health.unhealthy_count : null;
@@ -61,6 +82,8 @@ export function healthLiteLlmProxy(
   const ok = health.healthy === true && !noHealthyEndpoints;
   return {
     ok,
+    required: true,
+    probed: true,
     status: ok ? (health.degraded || (unhealthyCount ?? 0) > 0 ? "degraded" : "up") : "down",
     endpoint: health.endpoint,
     checked_at: health.checked_at,

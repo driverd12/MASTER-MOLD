@@ -12,6 +12,7 @@
   "scripts": {
     "preinstall": "node ./scripts/preinstall_check.mjs",
     "build": "tsc -p tsconfig.json",
+    "postbuild": "node scripts/build_macos_desktop.mjs",
     "bootstrap:env": "node ./scripts/bootstrap_env.mjs",
     "bootstrap:env:check": "node ./scripts/bootstrap_env.mjs --check-only",
     "bootstrap:env:install": "node ./scripts/bootstrap_env.mjs --install-missing",

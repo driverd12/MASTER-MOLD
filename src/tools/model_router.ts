@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { resolvePermissionProfile } from "../control_plane.js";
+import { synapseDispositionSchema, recallGuidance } from "./recall_guidance.js";
+import { adviseWithJev } from "./jev_advice.js";
+import { isRetiredGeminiGatewayBackend } from "../litellm_proxy_probe.js";
 import {
   Storage,
   type ModelRouterBackendRecord,
@@ -8,7 +12,7 @@ import {
 } from "../storage.js";
 import { planClusterTopologyBackends } from "./cluster_topology.js";
 import { mutationSchema } from "./mutation.js";
-import { computeHostHealthScore, resolveEffectiveWorkerFabric, resolveLocalBridgeResourceGate } from "./worker_fabric.js";
+import { computeHostHealthScore, resolveEffectiveWorkerFabric, resolveLocalBridgeResourceGateFromState } from "./worker_fabric.js";
 
 const recordSchema = z.record(z.unknown());
 
@@ -45,7 +49,10 @@ const routeTaskKindSchema = z.enum(["planning", "coding", "research", "verificat
 
 export const modelRouterSchema = z
   .object({
-    action: z.enum(["status", "local_status", "configure", "upsert_backend", "heartbeat", "remove_backend", "route", "select_local_backend"]).default("status"),
+    action: z.enum(["status", "local_status", "configure", "upsert_backend", "heartbeat", "remove_backend", "route", "classify_objective", "select_local_backend"]).default("status"),
+    objective: z.string().trim().min(1).max(16000).optional().describe("Local objective text for classify_objective."),
+    synapse_evidence_disposition: synapseDispositionSchema.optional().describe("Typed evidence disposition from SYNAPSE-S2 retrieval, used only for local recall guidance."),
+    jev_reviewed_summary: z.string().trim().min(1).max(1200).optional().describe("Operator-reviewed text approved for TypeSafe; used only on local abstention when the host allows hosted advice."),
     mutation: mutationSchema.optional(),
     enabled: z.boolean().optional(),
     strategy: z.enum(["balanced", "prefer_speed", "prefer_quality", "prefer_cost", "prefer_context_fit"]).optional(),
@@ -67,7 +74,16 @@ export const modelRouterSchema = z
     ...sourceSchema.shape,
   })
   .superRefine((value, ctx) => {
-    if (value.action !== "status" && value.action !== "route" && !value.mutation) {
+    if (value.action === "classify_objective" && !value.objective) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["objective"], message: "objective is required for classify_objective" });
+    }
+    if (value.action !== "classify_objective" && value.synapse_evidence_disposition !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["synapse_evidence_disposition"], message: "Recall guidance is only available with classify_objective" });
+    }
+    if (value.action !== "classify_objective" && value.jev_reviewed_summary !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["jev_reviewed_summary"], message: "Hosted advice is only available with classify_objective" });
+    }
+    if (value.action !== "status" && value.action !== "route" && value.action !== "classify_objective" && !value.mutation) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "mutation is required for model router writes",
@@ -377,7 +393,7 @@ export function routeModelBackends(
   );
 
   const ranked = state.backends
-    .filter((backend) => backend.enabled)
+    .filter((backend) => backend.enabled && !isRetiredGeminiGatewayBackend(backend))
     .filter((backend) => requiredBackendIds.length === 0 || requiredBackendIds.includes(backend.backend_id))
     .filter((backend) => requiredTags.every((tag) => backend.tags.map((entry) => entry.toLowerCase()).includes(tag.toLowerCase())))
     .map((backend) => {
@@ -542,37 +558,45 @@ export function routeModelBackends(
   };
 }
 
+// Keep the established routing precedence for callers that require one task kind.
+const objectiveRules: Array<[ModelRouterTaskKind, RegExp]> = [
+  ["verification", /\b(test|verify|review|validate|regression|audit|prove|smoke|check|qa|quality|release)\b/i],
+  ["research", /\b(research|investigate|compare|summari[sz]e|analy[sz]e|analysis|explore|gather|evaluate|benchmark|doc|docs)\b/i],
+  ["coding", /\b(build|implement|refactor|patch|fix|code|script|wire|integrat|ship|deploy|compile|container|docker|kubernetes|proxmox)\b/i],
+  ["chat", /\b(chat|reply|respond|message)\b/i],
+  ["tool_use", /\b(tool|command|workflow|automate|orchestrate|route|dispatch)\b/i],
+  ["planning", /\b(plan|planning|roadmap|prioriti[sz]e)\b/i],
+];
+
+function objectiveMatches(objective: string) {
+  return objectiveRules.filter(([, pattern]) => pattern.test(objective)).map(([kind]) => kind);
+}
+
+// An imperative is evidence of the request. A keyword buried in an indirect
+// question or prohibition is only evidence for the legacy ranking heuristic.
+const imperative = /^(test|verify|review|validate|audit|prove|check|research|investigate|compare|summari[sz]e|analy[sz]e|explore|gather|evaluate|benchmark|build|implement|refactor|patch|fix|code|script|wire|ship|deploy|compile|chat|reply|respond|message|automate|orchestrate|route|dispatch|plan|prioriti[sz]e)\b/i;
+
+function classifyObjective(objective: string, matched = objectiveMatches(objective)) {
+  const clause = objective.trim().replace(/^please\s+/i, "");
+  const negated = /\b(not|never|without|avoid|no|cannot)\b|n['’]t\b/i.test(clause);
+  const confirmClause = /^confirm\s+(whether|that)\b/i.test(clause) && !/[,;\n]|\b(and|then|also)\b/i.test(clause);
+  const candidates: ModelRouterTaskKind[] = confirmClause ? ["verification"] : matched;
+  const direct = confirmClause || imperative.test(clause);
+  const taskKind = !negated && direct && candidates.length === 1 ? candidates[0] : null;
+  const reason = taskKind ? "single_match" : negated ? "negated" : !candidates.length ? "no_match"
+    : !direct ? "indirect" : "ambiguous";
+  return {
+    schema: "master-mold.objective-classification.v1",
+    source: "local_rules",
+    disposition: taskKind ? "classify" as const : "abstain" as const,
+    task_kind: taskKind,
+    matched_task_kinds: candidates,
+    reason,
+  };
+}
+
 export function inferObjectiveTaskKind(objective: string): ModelRouterTaskKind {
-  const normalized = objective.trim().toLowerCase();
-  if (!normalized) {
-    return "planning";
-  }
-  if (
-    /\b(test|verify|review|validate|regression|audit|prove|smoke|check|qa|quality|release)\b/.test(normalized)
-  ) {
-    return "verification";
-  }
-  if (
-    /\b(research|investigate|compare|summari[sz]e|analy[sz]e|analysis|explore|gather|evaluate|benchmark|doc|docs)\b/.test(
-      normalized
-    )
-  ) {
-    return "research";
-  }
-  if (
-    /\b(build|implement|refactor|patch|fix|code|script|wire|integrat|ship|deploy|compile|container|docker|kubernetes|proxmox)\b/.test(
-      normalized
-    )
-  ) {
-    return "coding";
-  }
-  if (/\b(chat|reply|respond|message)\b/.test(normalized)) {
-    return "chat";
-  }
-  if (/\b(tool|command|workflow|automate|orchestrate|route|dispatch)\b/.test(normalized)) {
-    return "tool_use";
-  }
-  return "planning";
+  return objectiveMatches(objective)[0] ?? "planning";
 }
 
 function inferObjectivePreferredTags(objective: string, taskKind: ModelRouterTaskKind) {
@@ -724,20 +748,23 @@ export function routeObjectiveBackends(
     local_attempt_bypassed?: boolean;
   }
 ) {
-  const taskKind = inferObjectiveTaskKind(input.objective);
+  const matches = objectiveMatches(input.objective);
+  const decision = classifyObjective(input.objective, matches);
+  const taskKind = matches[0] ?? "planning";
   const preferredTags = [
     ...new Set([
       ...inferObjectivePreferredTags(input.objective, taskKind),
       ...normalizeStringArray(input.preferred_tags),
     ]),
   ];
-  const resourceGate = resolveLocalBridgeResourceGate({
-    storage,
+  const effectiveFabric = resolveEffectiveWorkerFabric(storage, {
     fallback_workspace_root: input.fallback_workspace_root ?? process.cwd(),
     fallback_worker_count: input.fallback_worker_count ?? 1,
     fallback_shell: input.fallback_shell ?? "/bin/zsh",
   });
+  const resourceGate = resolveLocalBridgeResourceGateFromState(effectiveFabric);
   let route = routeModelBackends(storage, {
+    effective_worker_fabric: effectiveFabric,
     task_kind: taskKind,
     preferred_tags: preferredTags,
     required_tags: input.required_tags,
@@ -756,6 +783,7 @@ export function routeObjectiveBackends(
     !isSelectableLocalBackend(route.selected_backend)
   ) {
     const localRoute = routeModelBackends(storage, {
+      effective_worker_fabric: effectiveFabric,
       task_kind: taskKind,
       preferred_tags: preferredTags,
       required_tags: [...new Set([...normalizeStringArray(input.required_tags), "local"])],
@@ -804,6 +832,7 @@ export function routeObjectiveBackends(
   ];
   return {
     task_kind: taskKind,
+    objective_classification: decision,
     preferred_tags: preferredTags,
     route,
     resource_gate: resourceGate,
@@ -834,7 +863,32 @@ export function routeObjectiveBackends(
   };
 }
 
-export async function modelRouter(storage: Storage, input: z.infer<typeof modelRouterSchema>) {
+export async function modelRouter(
+  storage: Storage,
+  input: z.infer<typeof modelRouterSchema>,
+  context?: { directMcpRequest: boolean }
+) {
+  if (input.action === "classify_objective") {
+    const decision = classifyObjective(input.objective!);
+    const result = {
+      decision,
+      ...(input.synapse_evidence_disposition ? { recall_guidance: recallGuidance(input.synapse_evidence_disposition) } : {}),
+    };
+    if (decision.disposition === "abstain" && input.jev_reviewed_summary) {
+      // Only the transport can attest a top-level MCP request. Nested plans, goals,
+      // and workers cannot inherit an operator's network authority.
+      if (!context?.directMcpRequest) {
+        return { ...result, jev_advice: { status: "direct_request_required" } };
+      }
+      const profiles = storage.getPermissionProfilesState();
+      const profile = resolvePermissionProfile(profiles.default_profile, profiles);
+      if (!profile?.allow_network) {
+        return { ...result, jev_advice: { status: "network_disallowed" } };
+      }
+      return { ...result, jev_advice: await adviseWithJev(input.jev_reviewed_summary) };
+    }
+    return result;
+  }
   if (input.action === "status") {
     return {
       state: loadModelRouterState(storage),

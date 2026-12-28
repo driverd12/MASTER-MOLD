@@ -59,6 +59,7 @@ export const autonomyCommandBaseSchema = z.object({
   target_entity_type: z.string().min(1).optional(),
   target_entity_id: z.string().min(1).optional(),
   compile_objective: z.boolean().default(true),
+  record_goal_only: z.boolean().optional(),
   workstreams: z.array(workstreamSchema).optional(),
   selected_plan: z.boolean().default(true),
   ensure_bootstrap: z.boolean().default(true),
@@ -410,6 +411,7 @@ export async function autonomyCommand(
       };
       const patientZeroExecutionOverride = isPatientZeroExecutionOverrideEnabled(storage);
       const effectiveAutonomyMode = resolveEffectiveAutonomyMode(storage, input.autonomy_mode);
+      const recordOnly = ["observe", "recommend", "stage"].includes(effectiveAutonomyMode);
       const effectiveDefaultPermissionProfile = resolveEffectiveDefaultPermissionProfileId(storage);
       const patientZeroFullControlDefaultsApplied = patientZeroExecutionOverride && !input.autonomy_mode;
       const intakeMetadata = mergeDeclaredPermissionProfile(
@@ -429,13 +431,39 @@ export async function autonomyCommand(
       const acceptanceCriteria = input.acceptance_criteria?.length
         ? dedupeStrings(input.acceptance_criteria)
         : defaultAcceptanceCriteria(input.objective);
+      // A dedicated worker can persist a read-only ticket before a full operator
+      // fleet exists. This path has no planning, provider, or execution tools.
+      if (input.record_goal_only) {
+        if (input.autonomy_mode !== "stage" || effectiveAutonomyMode !== "stage" ||
+            input.permission_profile !== "read_only" || input.compile_objective || input.selected_plan ||
+            input.ensure_bootstrap || input.bootstrap_run_immediately || input.start_goal_autorun_daemon ||
+            input.autostart_ring_leader !== false) {
+          throw new Error("Goal-only intake requires read-only staging and all automation disabled");
+        }
+        const { created, goal } = await invokeTool("goal.create", {
+          mutation: deriveMutation(input.mutation, "goal-create"),
+          title, goal_id: input.goal_id, objective: input.objective, status: "active",
+          autonomy_mode: "stage", permission_profile: "read_only", risk_tier: input.risk_tier,
+          priority: input.priority, target_entity_type: input.target_entity_type, target_entity_id: input.target_entity_id,
+          acceptance_criteria: acceptanceCriteria, constraints: input.constraints, assumptions: input.assumptions,
+          budget: input.budget, owner: input.owner, tags: input.tags,
+          metadata: { ...intakeMetadata, intake_tool: "autonomy.command", record_goal_only: true },
+          ...source,
+        }) as { created: boolean; goal: GoalRecord };
+        if (!created) throw new Error("Goal-only intake requires a new goal or an exact replay");
+        return {
+          ok: true, goal, plan: null,
+          execution: { ok: true, executed: false, status: "staged", reason: "record_goal_only" },
+          next_action: "Recorded the goal without planning or dispatch.",
+        };
+      }
       const localFirstRoutingState = resolveLocalFirstRoutingState(intakeMetadata);
 
       const bootstrapResult = (await invokeTool("autonomy.bootstrap", {
-        action: input.ensure_bootstrap ? "ensure" : "status",
-        mutation: input.ensure_bootstrap ? deriveMutation(input.mutation, "bootstrap") : undefined,
-        autostart_ring_leader: input.autostart_ring_leader ?? true,
-        run_immediately: input.bootstrap_run_immediately ?? false,
+        action: input.ensure_bootstrap && !recordOnly ? "ensure" : "status",
+        mutation: input.ensure_bootstrap && !recordOnly ? deriveMutation(input.mutation, "bootstrap") : undefined,
+        autostart_ring_leader: recordOnly ? false : input.autostart_ring_leader ?? true,
+        run_immediately: recordOnly ? false : input.bootstrap_run_immediately ?? false,
         seed_org_programs: input.ensure_bootstrap ? true : undefined,
         seed_benchmark_suite: input.ensure_bootstrap ? true : undefined,
         seed_eval_suite: input.ensure_bootstrap ? true : undefined,
@@ -646,7 +674,13 @@ export async function autonomyCommand(
         compileCheckpoint = isRecord(compileResult.checkpoint_artifact) ? compileResult.checkpoint_artifact : null;
       }
 
-      const execution = (await invokeTool("goal.execute", {
+      const execution: Record<string, unknown> = recordOnly ? {
+        ok: true,
+        executed: false,
+        status: "staged",
+        reason: "autonomy_mode_not_executable",
+        goal_id: goalId,
+      } : (await invokeTool("goal.execute", {
         mutation: deriveMutation(input.mutation, "goal-execute"),
         goal_id: goalId,
         plan_id: compiledPlanId ?? undefined,
@@ -689,7 +723,7 @@ export async function autonomyCommand(
       let daemonResult: Record<string, unknown> = daemonStatus;
       let daemonAction = "status";
 
-      if (input.start_goal_autorun_daemon && input.dry_run !== true) {
+      if (!recordOnly && input.start_goal_autorun_daemon && input.dry_run !== true) {
         const daemonConfig = isRecord(daemonStatus.config) ? daemonStatus.config : {};
         const daemonRunning = readBoolean(daemonStatus.running) === true;
         const daemonGoalId = readString(daemonConfig.goal_id);
@@ -726,7 +760,9 @@ export async function autonomyCommand(
         entity_type: "goal",
         entity_id: goalId,
         status: goalAfter.status,
-        summary: `autonomy.command opened goal ${goalId} and dispatched it for autonomous execution.`,
+        summary: recordOnly
+          ? `autonomy.command recorded goal ${goalId} without dispatch (${effectiveAutonomyMode}).`
+          : `autonomy.command opened goal ${goalId} and requested autonomous execution.`,
         details: {
           goal_id: goalId,
           title,
@@ -778,7 +814,9 @@ export async function autonomyCommand(
         ring_leader: ringLeaderStatus,
         event,
         next_action:
-          input.dry_run === true
+          recordOnly
+            ? `Goal recorded in ${effectiveAutonomyMode} mode without task dispatch. Continue the recorded work explicitly; change the goal's autonomy mode only when autonomous execution is authorized.`
+            : input.dry_run === true
             ? "Inspect the generated goal and plan, then rerun autonomy.command without dry_run to continue."
             : "Monitor the goal through the office dashboard, ring-leader status, or goal.get while autonomous execution continues.",
       };

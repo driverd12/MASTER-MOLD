@@ -40,10 +40,14 @@ export function buildIsolatedExecutionPlan(input: {
   task_id: string;
   isolation_mode?: ExecutionIsolationMode | null;
   cleanup_workspace?: boolean;
+  local_control_plane?: boolean;
 }) : IsolatedExecutionPlan {
   const isolationMode: ExecutionIsolationMode =
     input.isolation_mode === "copy" || input.isolation_mode === "none" ? input.isolation_mode : "git_worktree";
   const baseWorkspace = path.resolve(input.base_workspace);
+  if (input.local_control_plane && isolationMode !== "git_worktree") {
+    throw new Error("Local control-plane acceptance requires a Git worktree");
+  }
   const cleanupWorkspace = input.cleanup_workspace === true;
   if (isolationMode === "none") {
     return {
@@ -55,6 +59,25 @@ export function buildIsolatedExecutionPlan(input: {
   }
 
   const isolatedWorkspace = buildIsolatedWorkspacePath(baseWorkspace, input.task_id);
+  if (input.local_control_plane) {
+    // The smoke suite compiles code and launches a stdio server. Both output and
+    // data must belong to this checkout, including when the parent owns a live DB.
+    const script = [
+      "set -eu",
+      "umask 077",
+      `BASE=${shellQuote(baseWorkspace)}`,
+      `WORKSPACE=${shellQuote(isolatedWorkspace)}`,
+      'mkdir -p "$(dirname "$WORKSPACE")"',
+      'git -C "$BASE" worktree add --detach "$WORKSPACE" HEAD >/dev/null',
+      'if [ -d "$BASE/node_modules" ]; then ln -s "$BASE/node_modules" "$WORKSPACE/node_modules"; fi',
+      'cd "$WORKSPACE"',
+      'export ANAMNESIS_HUB_DB_PATH="$WORKSPACE/data/hub.sqlite" MCP_HUB_DB_PATH="$WORKSPACE/data/hub.sqlite"',
+      'export DOTENV_CONFIG_PATH=/dev/null MCP_HTTP=0 MCP_BACKGROUND_OWNER=0 TRICHAT_BUS_AUTOSTART=0',
+      'export PATH="$WORKSPACE/node_modules/.bin:$PATH"',
+      `/bin/sh -c ${shellQuote(input.command)}`,
+    ].join("; ");
+    return { isolation_mode: isolationMode, base_workspace: baseWorkspace, workspace: isolatedWorkspace, script };
+  }
   const rootExpr =
     `ROOT=$(git -C "$BASE" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$BASE")`;
   const script = [
@@ -92,5 +115,8 @@ export function buildRemoteExecutionCommand(input: {
   ssh_destination: string;
   script: string;
 }) {
-  return `ssh ${shellQuote(input.ssh_destination)} /bin/sh -lc ${shellQuote(input.script)}`;
+  // SSH joins trailing argv with spaces. Quote the script for the remote login
+  // shell first, then the whole remote command for the local shell.
+  const remote = `/bin/sh -lc ${shellQuote(input.script)}`;
+  return `ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=6 -- ${shellQuote(input.ssh_destination)} ${shellQuote(remote)}`;
 }

@@ -167,6 +167,7 @@ export const planUpdateSchema = z
       value.success_criteria !== undefined ||
       value.rollback !== undefined ||
       value.budget !== undefined ||
+      value.permission_profile !== undefined ||
       value.metadata !== undefined;
     if (!hasPatchField) {
       ctx.addIssue({

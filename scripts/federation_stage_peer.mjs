@@ -38,7 +38,7 @@ function remoteEnv(nodePath) {
 
 function printHelp() {
   console.log(`Usage:
-  npm run federation:stage-peer -- --ssh dan.driver@Dans-MBP.local --host-id dans-mbp --remote-peer http://Dans-MBP.local:8787 --local-peer http://Dans-MacBook-Pro.local:8787 --json
+  npm run federation:stage-peer -- --ssh operator@Coordinator.local --host-id coordinator --remote-peer http://Coordinator.local:8787 --local-peer http://Worker-A.local:8787 --json
 
 This command does not SSH or mutate either host. It prints the exact safe checks
 and the separate idle-required remote actions for the operator to run later.`);
@@ -51,11 +51,11 @@ function main() {
   }
 
   const jsonOnly = boolArg("json", false);
-  const sshDestination = argValue("ssh", "dan.driver@Dans-MBP.local");
+  const sshDestination = argValue("ssh", "operator@Coordinator.local");
   const hostId = argValue("host-id", "");
   const workspaceRoot = argValue("workspace", REPO_ROOT);
   const nodePath = argValue("node-path", "$HOME/.nvm/versions/node/v22.22.2/bin");
-  const remotePeer = argValue("remote-peer", "http://Dans-MBP.local:8787");
+  const remotePeer = argValue("remote-peer", "http://Coordinator.local:8787");
   const localPeer = argValue("local-peer", `http://${os.hostname()}:8787`);
   const env = remoteEnv(nodePath);
   const cd = `cd ${shellQuote(workspaceRoot)}`;

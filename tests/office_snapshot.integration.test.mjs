@@ -171,7 +171,7 @@ test("office.snapshot surfaces verified incoming peers that are not staged in wo
       details: {
         reason: "host_not_staged",
         detail: "Verified peer mesh-mini-01 is not staged in worker.fabric yet.",
-        requesting_remote_address: "192.168.86.77",
+        requesting_remote_address: "192.0.2.42",
         captured_hostname: "Mesh-Mini-01.local",
         captured_agent_runtime: "claude",
         captured_model_label: "Claude Opus",
@@ -190,7 +190,7 @@ test("office.snapshot surfaces verified incoming peers that are not staged in wo
     assert.equal(snapshot.federation.incoming_peers.length, 1);
     assert.equal(snapshot.federation.incoming_peers[0].host_id, "mesh-mini-01");
     assert.equal(snapshot.federation.incoming_peers[0].captured_hostname, "Mesh-Mini-01.local");
-    assert.equal(snapshot.federation.incoming_peers[0].current_remote_address, "192.168.86.77");
+    assert.equal(snapshot.federation.incoming_peers[0].current_remote_address, "192.0.2.42");
   } finally {
     await client.close().catch(() => {});
     fs.rmSync(tempDir, { recursive: true, force: true });

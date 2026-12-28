@@ -6,7 +6,7 @@ DEFAULT_ADMIN_USER="${SUDO_USER:-$(stat -f%Su /dev/console 2>/dev/null || true)}
 ADMIN_USER="${2:-${DEFAULT_ADMIN_USER}}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "error: must run as root (try: sudo $0 ${ACCOUNT} ${DEFAULT_ADMIN_USER:-dan.driver})" >&2
+  echo "error: must run as root (try: sudo $0 ${ACCOUNT} ${DEFAULT_ADMIN_USER:-operator})" >&2
   exit 2
 fi
 

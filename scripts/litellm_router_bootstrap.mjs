@@ -197,6 +197,9 @@ async function main() {
     console.log(JSON.stringify({ ok: true, apply: false, backends }, null, 2));
     return;
   }
+  if (String(process.env.TRICHAT_GEMINI_API_ENABLED ?? "").trim() !== "1") {
+    throw new Error("The legacy Gemini API/Vertex gateway is retired; --apply requires explicit TRICHAT_GEMINI_API_ENABLED=1. Existing IDE and local Gemma routes are unchanged.");
+  }
 
   const [{ Storage }, { modelRouter }] = await Promise.all([
     import("../dist/storage.js"),

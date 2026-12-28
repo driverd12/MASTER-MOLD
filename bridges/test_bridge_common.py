@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import urllib.error
 import warnings
@@ -14,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bridge_common import normalize_proposal, post_json_request, run_cli_command  # noqa: E402
+from bridge_common import _run_cli_process, normalize_proposal, post_json_request, run_cli_command  # noqa: E402
 
 warnings.simplefilter("ignore", ResourceWarning)
 
@@ -43,6 +44,38 @@ class _MockHTTPError(urllib.error.HTTPError):
 
 
 class RunCliCommandTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "process groups require POSIX")
+    def test_timeout_terminates_cli_child_and_grandchild(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            pids = root / "pids.txt"
+            script = root / "tree.py"
+            script.write_text(textwrap.dedent("""
+                import os, pathlib, subprocess, sys, time
+                with pathlib.Path(sys.argv[1]).open('a') as f:
+                    f.write(str(os.getpid()) + '\\n')
+                if int(sys.argv[2]) > 0:
+                    subprocess.Popen([sys.executable, __file__, sys.argv[1], str(int(sys.argv[2])-1)])
+                print('fixture-started', flush=True)
+                time.sleep(60)
+            """))
+            with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                _run_cli_process([sys.executable, str(script), str(pids), "2"], root, 0.75)
+            self.assertIn("fixture-started", raised.exception.output)
+            ids = [int(pid) for pid in pids.read_text().splitlines()]
+            self.assertEqual(len(ids), 3)
+            # Orphan reaping is asynchronous; zombies are terminated, not live.
+            for _ in range(30):
+                alive = []
+                for pid in ids:
+                    state = subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()
+                    if state and not state.startswith("Z"):
+                        alive.append(pid)
+                if not alive:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(alive, [], "timed-out CLI descendants must not survive")
+
     def test_retries_transient_non_zero_then_succeeds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             state_path = Path(tmp_dir) / "state.txt"

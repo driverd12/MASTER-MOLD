@@ -22,6 +22,9 @@ export const autonomyIdeIngressSchema = autonomyCommandBaseSchema
     thread_metadata: recordSchema.optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.record_goal_only && (value.start_trichat_turn || value.mirror_to_thread)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Disable TriChat for goal-only intake", path: ["record_goal_only"] });
+    }
     if ((value.target_entity_type && !value.target_entity_id) || (!value.target_entity_type && value.target_entity_id)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -127,9 +130,10 @@ function summarizeAutonomyIngressAutonomy(value: unknown) {
   const record = value as Record<string, unknown>;
   return {
     ok: record.ok === true,
+    ...summarizeResultRecord(record.model_router, ["objective_classification"]),
     goal: summarizeResultRecord(record.goal, ["goal_id", "title", "status"]),
     plan: summarizeResultRecord(record.plan, ["plan_id", "title", "status"]),
-    execution: summarizeResultRecord(record.execution, ["ok", "dry_run", "continued", "status"]),
+    execution: summarizeResultRecord(record.execution, ["ok", "executed", "dry_run", "continued", "status", "reason"]),
     goal_autorun_daemon: summarizeResultRecord(record.goal_autorun_daemon, ["action", "status"]),
     next_action: record.next_action ?? null,
   };
@@ -300,6 +304,7 @@ export async function autonomyIdeIngress(
       const autonomy = (await invokeTool("autonomy.command", {
         mutation: deriveMutation(input.mutation, "autonomy.command"),
         objective: input.objective,
+        goal_id: input.goal_id,
         title,
         priority: input.priority,
         risk_tier: input.risk_tier,
@@ -318,9 +323,11 @@ export async function autonomyIdeIngress(
         },
         owner: input.owner,
         budget: input.budget,
+        permission_profile: input.permission_profile,
         target_entity_type: input.target_entity_type,
         target_entity_id: input.target_entity_id,
         compile_objective: input.compile_objective,
+        record_goal_only: input.record_goal_only,
         workstreams: input.workstreams,
         selected_plan: input.selected_plan,
         ensure_bootstrap: input.ensure_bootstrap,
@@ -381,7 +388,7 @@ export async function autonomyIdeIngress(
               entity_type: autonomyGoal?.goal_id ? "goal" : undefined,
               entity_id: autonomyGoal?.goal_id,
               status: "accepted",
-              summary: `IDE objective accepted into autonomous execution: ${title}`,
+              summary: `IDE objective recorded: ${title}`,
               content: input.objective,
               details: {
                 ingress_kind: "ide",

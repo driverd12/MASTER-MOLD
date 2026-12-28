@@ -15,14 +15,14 @@ import {
 test("summarizeIdentityKeys reports local host identity drift when only older host ids have keys", () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "master-mold-federation-doctor-identity-"));
   try {
-    fs.writeFileSync(path.join(tempDir, "dans-macbook-pro-ed25519.pem"), "private");
-    fs.writeFileSync(path.join(tempDir, "dans-macbook-pro-ed25519.pub.pem"), "public");
+    fs.writeFileSync(path.join(tempDir, "worker-a-ed25519.pem"), "private");
+    fs.writeFileSync(path.join(tempDir, "worker-a-ed25519.pub.pem"), "public");
 
     const summary = summarizeIdentityKeys(tempDir, "mac.lan", path.join(tempDir, "mac.lan-ed25519.pem"));
     assert.equal(summary.key_count, 1);
-    assert.deepEqual(summary.host_ids, ["dans-macbook-pro"]);
+    assert.deepEqual(summary.host_ids, ["worker-a"]);
     assert.equal(summary.matching_host_id, null);
-    assert.equal(summary.suggested_host_id, "dans-macbook-pro");
+    assert.equal(summary.suggested_host_id, "worker-a");
     assert.equal(summary.drift, true);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -32,11 +32,11 @@ test("summarizeIdentityKeys reports local host identity drift when only older ho
 test("parseLaunchctlPrint extracts running state and log paths", () => {
   const parsed = parseLaunchctlPrint(`
 gui/501/com.master-mold.federation.sidecar = {
-  path = /Users/dan.driver/Library/LaunchAgents/com.master-mold.federation.sidecar.plist
+  path = /Users/operator/Library/LaunchAgents/com.master-mold.federation.sidecar.plist
   state = running
-  working directory = /Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD
-  stdout path = /Users/dan.driver/Library/Application Support/master-mold/launchd-logs/federation-sidecar.out.log
-  stderr path = /Users/dan.driver/Library/Application Support/master-mold/launchd-logs/federation-sidecar.err.log
+  working directory = /Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD
+  stdout path = /Users/operator/Library/Application Support/master-mold/launchd-logs/federation-sidecar.out.log
+  stderr path = /Users/operator/Library/Application Support/master-mold/launchd-logs/federation-sidecar.err.log
   runs = 7
   pid = 4242
   last terminating signal = Terminated: 15
@@ -44,10 +44,10 @@ gui/501/com.master-mold.federation.sidecar = {
 `);
 
   assert.equal(parsed.state, "running");
-  assert.equal(parsed.path, "/Users/dan.driver/Library/LaunchAgents/com.master-mold.federation.sidecar.plist");
-  assert.equal(parsed.working_directory, "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD");
-  assert.equal(parsed.stdout_path, "/Users/dan.driver/Library/Application Support/master-mold/launchd-logs/federation-sidecar.out.log");
-  assert.equal(parsed.stderr_path, "/Users/dan.driver/Library/Application Support/master-mold/launchd-logs/federation-sidecar.err.log");
+  assert.equal(parsed.path, "/Users/operator/Library/LaunchAgents/com.master-mold.federation.sidecar.plist");
+  assert.equal(parsed.working_directory, "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD");
+  assert.equal(parsed.stdout_path, "/Users/operator/Library/Application Support/master-mold/launchd-logs/federation-sidecar.out.log");
+  assert.equal(parsed.stderr_path, "/Users/operator/Library/Application Support/master-mold/launchd-logs/federation-sidecar.err.log");
   assert.equal(parsed.runs, 7);
   assert.equal(parsed.pid, 4242);
   assert.equal(parsed.last_terminating_signal, "Terminated: 15");
@@ -68,7 +68,7 @@ disabled services = {
 
 test("buildLocalFindings surfaces failed sidecar cycles and aged outbox", () => {
   const findings = buildLocalFindings(
-    "dans-macbook-pro",
+    "worker-a",
     { present: true },
     { drift: false, host_ids: [] },
     { present: true, loaded: true, disabled: false },
@@ -152,7 +152,7 @@ test("summarizeUnstagedVerifiedPeers keeps only latest unstaged verified peers o
       {
         event_id: "evt-4",
         event_seq: 10,
-        entity_id: "dans-mbp",
+        entity_id: "coordinator",
         created_at: "2026-04-23T20:03:00.000Z",
         details: {
           reason: "host_not_staged",
@@ -161,7 +161,7 @@ test("summarizeUnstagedVerifiedPeers keeps only latest unstaged verified peers o
       },
     ],
     {
-      knownHostIds: ["dans-mbp"],
+      knownHostIds: ["coordinator"],
     }
   );
 

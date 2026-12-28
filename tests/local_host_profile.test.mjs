@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   captureLocalHostProfile,
   captureLocalHostProfileCached,
+  createSwapoutMonitor,
   deriveLocalExecutionBudget,
   isLocalHostSafeForAutonomyEval,
   resetLocalHostProfileCache,
@@ -18,6 +19,10 @@ test("captureLocalHostProfile returns bounded real local recommendations", () =>
   assert.ok(profile.memory_available_gb >= 0);
   assert.ok(profile.memory_free_percent >= 0 && profile.memory_free_percent <= 100);
   assert.ok(profile.swap_used_gb >= 0);
+  if (process.platform === "darwin") {
+    assert.ok(["normal", "warning", "critical", null].includes(profile.memory_pressure));
+    assert.equal(typeof profile.swapouts_quiet_verified, "boolean");
+  }
   assert.ok(["nominal", "fair", "serious", "critical"].includes(profile.thermal_pressure));
   assert.ok(["healthy", "degraded"].includes(profile.health_state));
   assert.ok(profile.safe_worker_count >= 1 && profile.safe_worker_count <= 12);
@@ -181,6 +186,53 @@ test("deriveLocalExecutionBudget pushes harder only when healthy headroom exists
   assert.ok(aggressive.runtime_worker_max_active > constrained.runtime_worker_max_active);
   assert.ok(aggressive.tmux_recommended_worker_count >= constrained.tmux_recommended_worker_count);
   assert.ok(aggressive.tmux_target_queue_per_worker <= constrained.tmux_target_queue_per_worker);
+});
+
+test("quiet swapout evidence requires a fresh observation window", () => {
+  const observe = createSwapoutMonitor();
+  assert.equal(observe(70, 0), false);
+  assert.equal(observe(70, 9000), false);
+  assert.equal(observe(70, 10000), true);
+  assert.equal(observe(71, 10001), false);
+  assert.equal(observe(71, 20001), true);
+  assert.equal(observe(null, 20002), false);
+  assert.equal(observe(71, 40000), false);
+  assert.equal(observe(71, 50000), true);
+  assert.equal(observe(71, 400000), false);
+  assert.equal(observe(71, 410000), true);
+  assert.equal(observe(5, 410001), false);
+});
+
+test("moderate retained swap allows one worker and an eval only with positive Darwin evidence and headroom", () => {
+  const base = {
+    thermal_pressure: "nominal", memory_available_gb: 16, memory_free_percent: 50, swap_used_gb: 5,
+    cpu_utilization: 0.4, memory_pressure: "normal", swapouts_quiet_verified: true,
+  };
+  const state = resolveLocalHostHealthState(base);
+  assert.equal(state, "healthy");
+  assert.equal(isLocalHostSafeForAutonomyEval({ ...base, health_state: state }), true);
+  const budget = deriveLocalExecutionBudget({ ...base, health_state: state, safe_worker_count: 2,
+    safe_max_queue_per_worker: 2 }, { pending_tasks: 5 });
+  assert.equal(budget.runtime_worker_max_active, 1);
+  for (const change of [
+    { memory_pressure: null }, { memory_pressure: undefined }, { swapouts_quiet_verified: false },
+    { swap_used_gb: 8 }, { memory_free_percent: 34 }, { memory_available_gb: 11.9 },
+    { cpu_utilization: 0.9 }, { thermal_pressure: "serious" }, { degraded_signal: true },
+  ]) {
+    const profile = { ...base, ...change };
+    const health = resolveLocalHostHealthState(profile);
+    assert.equal(health, "degraded", JSON.stringify(change));
+    assert.equal(isLocalHostSafeForAutonomyEval({ ...profile, health_state: health }), false);
+  }
+});
+
+test("current Darwin warning or critical pressure blocks even a high-headroom host with little swap", () => {
+  for (const memory_pressure of ["warning", "critical"]) {
+    const profile = { memory_pressure, thermal_pressure: "nominal", memory_available_gb: 32,
+      memory_free_percent: 70, swap_used_gb: 0.1, cpu_utilization: 0.2 };
+    assert.equal(resolveLocalHostHealthState(profile), "degraded");
+    assert.equal(isLocalHostSafeForAutonomyEval({ ...profile, health_state: "healthy" }), false);
+  }
 });
 
 test("retained swap alone does not degrade a high-headroom local host or block autonomy eval", () => {

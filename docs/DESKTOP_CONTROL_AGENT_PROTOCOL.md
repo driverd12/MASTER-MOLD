@@ -90,3 +90,11 @@ When updating this repo through desktop control:
 - If desktop control is unavailable, stale, or blocked by macOS permissions, report the blocker instead of pretending the action happened.
 - Recent screenshots, clipboard reads, or desktop actions do not prove macOS consent by themselves; if the authority audit is unavailable, Patient Zero full-control claims must remain blocked.
 - Do not bypass credential prompts or OS consent dialogs. Let the operator complete them, then continue from observed state.
+
+## Low-latency local desktop operations
+
+On macOS, `npm run build` compiles `dist/native/macos-desktop` when Command Line Tools are selected. A heartbeat or `desktop.observe` with `action="frontmost_app"` reads the foreground application and front window through AppKit and Accessibility. If the helper cannot read the window, the existing System Events query runs within the remaining request timeout. Both paths respect the configured observation policy. Keyboard actions with `target_app` post each key pair to that foreground process and its window. A focus change stops a partial string. Inspect the destination before continuing a failed send. Text outside the active keyboard layout uses the selected text attribute of the focused control when it permits insertion. The targeted path requires the native build and Accessibility permission. Use a single `type_text` action for a short string.
+
+For a control with known coordinates, `desktop.observe` with `action="screenshot"` accepts an optional `region` in global macOS screen points. For example, use `{"x":20,"y":80,"width":360,"height":220}` plus the usual mutation identity. The returned `observation.region` identifies the crop.
+
+To position the local pointer, run `dist/native/macos-desktop move BUNDLE_ID WINDOW_X WINDOW_Y` from this checkout. The two offsets are macOS points relative to the top-left of the selected application's currently focused window. The helper first checks the current desktop actuation policy through the authenticated loopback MASTER-MOLD service, then checks Accessibility permission, application identity, window bounds, the target under the point, and pressed buttons before positioning. A failure returns a nonzero exit status. This single local command positions the cursor without clicking, typing or activating an app.

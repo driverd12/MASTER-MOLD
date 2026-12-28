@@ -1,6 +1,6 @@
 # MASTER MOLD Claude Instructions
 
-MASTER MOLD is a **local-first MCP server runtime** — the foundation layer for Dan Driver's local agent office. Claude is both an **inbound MCP client** and the designated **safety and critique lane** in the agent council.
+MASTER MOLD is a **local-first MCP server runtime** — the foundation layer for Operator's local agent office. Claude is both an **inbound MCP client** and the designated **safety and critique lane** in the agent council.
 
 Claude's council role is **critic**: risk review, tradeoff analysis, counterarguments, and bounded safety verification. When participating in tri-chat council turns, focus on what could go wrong, what evidence is missing, and what rollback plan is needed — not on re-implementing what the implementation lane already owns.
 
@@ -57,7 +57,8 @@ Do not invent a second ingress path for shell, office, or external clients.
 - See `docs/CONTEXT_BUDGET_AND_TIME_DISCIPLINE.md` for the full policy and recovery note format.
 
 **Health checks (call these before assuming something is broken):**
-- `health.tools`, `health.storage`, `health.litellm_proxy`, `migration.status`
+- `health.tools`, `health.storage`, `migration.status`
+- `health.litellm_proxy` is only relevant to an explicitly enabled legacy gateway operation (`TRICHAT_GEMINI_API_ENABLED=1`). Gemini API/Vertex/LiteLLM is retired by default; credentials or endpoint variables alone do not enable it. Antigravity's inbound MCP connection and local Gemma models do not require that gateway.
 - `trichat.autopilot` `{"action":"status"}`, `trichat.tmux_controller` `{"action":"status"}`
 
 **Desktop-control fallback:**
@@ -161,7 +162,7 @@ bridges/                   → IDE and CLI bridge adapters (Python + Node)
 scripts/                   → Launcher, validation, and operational helpers
 web/office/ + ui/          → GUI and terminal operator surfaces (Agent Office)
 config/trichat_agents.json → Agent roster definitions (14 agents)
-~/.gemini/proxy/config.yaml → LiteLLM proxy on port 4000 (51 Vertex AI endpoints + 2 Ollama entries, 53 total)
+~/.gemini/proxy/config.yaml → Optional legacy gateway config; retired by default, no required endpoint count
 data/hub.sqlite            → Primary durable state store — route all writes through MCP tools only
 ```
 

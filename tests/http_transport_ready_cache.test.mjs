@@ -41,30 +41,30 @@ test("parseJsonText recovers a trailing JSON object from noisy child stdout", ()
 
 test("approved host network matching treats IP as a locator and hostname/MAC as identity evidence", async () => {
   const host = {
-    host_id: "dans-mbp",
+    host_id: "coordinator",
     enabled: true,
     metadata: {
       remote_access: {
         status: "approved",
-        hostname: "Dans-MBP.local",
-        ip_address: "10.1.2.76",
-        allowed_addresses: ["10.1.2.76"],
+        hostname: "Coordinator.local",
+        ip_address: "192.0.2.31",
+        allowed_addresses: ["192.0.2.31"],
         mac_address: "aa:bb:cc:dd:ee:ff",
       },
     },
   };
 
-  const hostnameMatch = await approvedHostNetworkMatch("10.1.3.224", host, {
+  const hostnameMatch = await approvedHostNetworkMatch("198.51.100.32", host, {
     resolveHostnameAddresses: async (hostname) => {
-      assert.equal(hostname, "Dans-MBP.local");
-      return ["10.1.3.224"];
+      assert.equal(hostname, "Coordinator.local");
+      return ["198.51.100.32"];
     },
     lookupLanMacAddress: () => null,
   });
   assert.equal(hostnameMatch.reason, "approved_host_hostname");
-  assert.deepEqual(hostnameMatch.hostnameAddresses, ["10.1.3.224"]);
+  assert.deepEqual(hostnameMatch.hostnameAddresses, ["198.51.100.32"]);
 
-  const macMatch = await approvedHostNetworkMatch("10.1.4.88", host, {
+  const macMatch = await approvedHostNetworkMatch("192.0.2.34", host, {
     resolveHostnameAddresses: async () => [],
     lookupLanMacAddress: () => "aa:bb:cc:dd:ee:ff",
   });
@@ -82,20 +82,20 @@ test("approved remote host gate accepts a verified signed peer when the locator 
   const payload = buildHostIdentitySignaturePayload({
     method: "POST",
     path: "/federation/ingest",
-    host_id: "dans-macbook-pro",
+    host_id: "worker-a",
     agent_id: agentId,
     timestamp,
     nonce,
   });
   const headers = {
-    "x-master-mold-host-id": "dans-macbook-pro",
+    "x-master-mold-host-id": "worker-a",
     "x-master-mold-agent-id": agentId,
     "x-master-mold-timestamp": timestamp,
     "x-master-mold-nonce": nonce,
     "x-master-mold-signature": `ed25519:${sign(null, Buffer.from(payload), privateKey).toString("base64url")}`,
   };
   const gate = await evaluateApprovedRemoteHostGate({
-    remoteAddress: "10.1.2.54",
+    remoteAddress: "192.0.2.33",
     method: "POST",
     path: "/federation/ingest",
     headers,
@@ -103,14 +103,14 @@ test("approved remote host gate accepts a verified signed peer when the locator 
     receivedAt: "2026-04-24T16:00:02.000Z",
     hosts: [
       {
-        host_id: "dans-macbook-pro",
+        host_id: "worker-a",
         enabled: true,
         metadata: {
           remote_access: {
             status: "approved",
-            hostname: "Dans-MacBook-Pro.local",
-            ip_address: "10.1.3.224",
-            allowed_addresses: ["10.1.3.224"],
+            hostname: "Worker-A.local",
+            ip_address: "198.51.100.32",
+            allowed_addresses: ["198.51.100.32"],
             identity_public_key: publicKeyPem,
             permission_profile: "task_worker",
           },
@@ -119,17 +119,17 @@ test("approved remote host gate accepts a verified signed peer when the locator 
     ],
     replayStorePath: null,
     deps: {
-      resolveHostnameAddresses: async () => ["10.1.3.224"],
+      resolveHostnameAddresses: async () => ["198.51.100.32"],
       lookupLanMacAddress: () => null,
     },
   });
 
   assert.equal(gate?.allowed, true);
   assert.equal(gate?.reason, "approved_host_identity");
-  assert.equal(gate?.host_id, "dans-macbook-pro");
+  assert.equal(gate?.host_id, "worker-a");
   assert.equal(gate?.signature_status, "verified");
   assert.equal(gate?.approval_scope?.matched_by, "approved_host_identity");
-  assert.equal(gate?.approval_scope?.observed_remote_address, "10.1.2.54");
+  assert.equal(gate?.approval_scope?.observed_remote_address, "192.0.2.33");
 });
 
 test("approved remote host gate fails closed on invalid signed identity even when the host is approved", async () => {
@@ -143,20 +143,20 @@ test("approved remote host gate fails closed on invalid signed identity even whe
   const payload = buildHostIdentitySignaturePayload({
     method: "POST",
     path: "/federation/ingest",
-    host_id: "dans-macbook-pro",
+    host_id: "worker-a",
     agent_id: agentId,
     timestamp,
     nonce,
   });
   const headers = {
-    "x-master-mold-host-id": "dans-macbook-pro",
+    "x-master-mold-host-id": "worker-a",
     "x-master-mold-agent-id": agentId,
     "x-master-mold-timestamp": timestamp,
     "x-master-mold-nonce": nonce,
     "x-master-mold-signature": `ed25519:${sign(null, Buffer.from(payload), wrongPrivateKey).toString("base64url")}`,
   };
   const gate = await evaluateApprovedRemoteHostGate({
-    remoteAddress: "10.1.2.54",
+    remoteAddress: "192.0.2.33",
     method: "POST",
     path: "/federation/ingest",
     headers,
@@ -164,14 +164,14 @@ test("approved remote host gate fails closed on invalid signed identity even whe
     receivedAt: "2026-04-24T16:05:02.000Z",
     hosts: [
       {
-        host_id: "dans-macbook-pro",
+        host_id: "worker-a",
         enabled: true,
         metadata: {
           remote_access: {
             status: "approved",
-            hostname: "Dans-MacBook-Pro.local",
-            ip_address: "10.1.3.224",
-            allowed_addresses: ["10.1.3.224"],
+            hostname: "Worker-A.local",
+            ip_address: "198.51.100.32",
+            allowed_addresses: ["198.51.100.32"],
             identity_public_key: publicKeyPem,
             permission_profile: "task_worker",
           },
@@ -180,14 +180,14 @@ test("approved remote host gate fails closed on invalid signed identity even whe
     ],
     replayStorePath: null,
     deps: {
-      resolveHostnameAddresses: async () => ["10.1.3.224"],
+      resolveHostnameAddresses: async () => ["198.51.100.32"],
       lookupLanMacAddress: () => null,
     },
   });
 
   assert.equal(gate?.allowed, false);
   assert.equal(gate?.reason, "signed_identity_invalid");
-  assert.equal(gate?.host_id, "dans-macbook-pro");
+  assert.equal(gate?.host_id, "worker-a");
   assert.equal(gate?.signature_status, "invalid");
 });
 
@@ -200,14 +200,14 @@ test("signed host identity verifies Ed25519 proof and permission scopes deny hig
   const payload = buildHostIdentitySignaturePayload({
     method: "*",
     path: "*",
-    host_id: "dans-mbp",
+    host_id: "coordinator",
     agent_id: agentId,
     timestamp,
     nonce,
   });
   const signature = sign(null, Buffer.from(payload), privateKey).toString("base64url");
   const host = {
-    host_id: "dans-mbp",
+    host_id: "coordinator",
     metadata: {
       remote_access: {
         status: "approved",
@@ -222,7 +222,7 @@ test("signed host identity verifies Ed25519 proof and permission scopes deny hig
     host,
     nowMs: Date.parse(timestamp),
     headers: {
-      "x-master-mold-host-id": "dans-mbp",
+      "x-master-mold-host-id": "coordinator",
       "x-master-mold-agent-id": agentId,
       "x-master-mold-timestamp": timestamp,
       "x-master-mold-nonce": nonce,
@@ -241,7 +241,7 @@ test("signed host identity verifies Ed25519 proof and permission scopes deny hig
     host,
     nowMs: Date.parse(timestamp),
     headers: {
-      "x-master-mold-host-id": "dans-mbp",
+      "x-master-mold-host-id": "coordinator",
     },
   });
   assert.equal(missing.ok, false);
@@ -249,17 +249,17 @@ test("signed host identity verifies Ed25519 proof and permission scopes deny hig
 
   assert.equal(remoteToolAllowedForPermission("agent.report_result", "task_worker"), true);
   assert.equal(
-    remoteToolAllowedForPermission("worker.fabric", "task_worker", { action: "heartbeat", host_id: "dans-mbp" }, { host_id: "dans-mbp" }),
+    remoteToolAllowedForPermission("worker.fabric", "task_worker", { action: "heartbeat", host_id: "coordinator" }, { host_id: "coordinator" }),
     true
   );
   assert.equal(
-    remoteToolAllowedForPermission("worker.fabric", "task_worker", { action: "approve_remote_host", host_id: "dans-mbp" }, { host_id: "dans-mbp" }),
+    remoteToolAllowedForPermission("worker.fabric", "task_worker", { action: "approve_remote_host", host_id: "coordinator" }, { host_id: "coordinator" }),
     false
   );
   assert.equal(remoteToolAllowedForPermission("artifact.record", "artifact_writer"), true);
   assert.equal(remoteToolAllowedForPermission("task.complete", "read_only"), false);
-  assert.equal(remoteToolAllowedForPermission("desktop.context", "task_worker", { host_id: "dans-mbp" }, { host_id: "dans-mbp" }), true);
-  assert.equal(remoteToolAllowedForPermission("desktop.context", "task_worker", { host_id: "main-mac" }, { host_id: "dans-mbp" }), false);
+  assert.equal(remoteToolAllowedForPermission("desktop.context", "task_worker", { host_id: "coordinator" }, { host_id: "coordinator" }), true);
+  assert.equal(remoteToolAllowedForPermission("desktop.context", "task_worker", { host_id: "main-mac" }, { host_id: "coordinator" }), false);
   assert.equal(remoteToolAllowedForPermission("desktop.control", "task_worker"), false);
 });
 
@@ -549,11 +549,11 @@ test("/office/api/hosts bridges GUI host pairing actions into worker.fabric muta
       body: {
         action: "stage_remote_host",
         remote_host: {
-          host_id: "dans-mbp",
+          host_id: "coordinator",
           display_name: "Dan's MacBook Pro",
-          hostname: "Dans-MBP.local",
-          ip_address: "10.1.2.76",
-          workspace_root: "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD",
+          hostname: "Coordinator.local",
+          ip_address: "192.0.2.31",
+          workspace_root: "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD",
         },
       },
     });
@@ -561,7 +561,7 @@ test("/office/api/hosts bridges GUI host pairing actions into worker.fabric muta
     assert.equal(staged.body.ok, true);
     assert.equal(staged.body.action, "stage_remote_host");
     assert.equal(calls[1].action, "stage_remote_host");
-    assert.equal(calls[1].remote_host.host_id, "dans-mbp");
+    assert.equal(calls[1].remote_host.host_id, "coordinator");
     assert.equal(typeof calls[1].mutation.idempotency_key, "string");
 
     const approved = await fetchHttpJsonResponse(port, "/office/api/hosts", {
@@ -572,13 +572,13 @@ test("/office/api/hosts bridges GUI host pairing actions into worker.fabric muta
       },
       body: {
         action: "approve_remote_host",
-        host_id: "dans-mbp",
+        host_id: "coordinator",
       },
     });
     assert.equal(approved.statusCode, 200);
     assert.equal(approved.body.ok, true);
     assert.equal(calls[2].action, "approve_remote_host");
-    assert.equal(calls[2].host_id, "dans-mbp");
+    assert.equal(calls[2].host_id, "coordinator");
     assert.equal(calls[2].source_agent, "operator");
   } finally {
     await new Promise((resolve, reject) => {
@@ -641,7 +641,7 @@ test("/remote-access/request stages a pending sanitized host request without bea
         host_id: "many-host",
         hostname: "ManyHost.local",
         ip_address: "203.0.113.25",
-        workspace_root: "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD",
+        workspace_root: "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD",
         approve: true,
         request_desktop_context: true,
         identity_public_key: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAremotehosttestidentitypublickey=\n-----END PUBLIC KEY-----",
@@ -890,11 +890,11 @@ test("/office/api/hosts verifies an SSH host with a bounded liveness probe", { c
   const fabricState = {
     hosts: [
       {
-        host_id: "dans-mbp",
+        host_id: "coordinator",
         enabled: true,
         transport: "ssh",
-        ssh_destination: "dan.driver@Dans-MBP.local",
-        workspace_root: "/Users/dan.driver/Documents/Playground/Agentic Playground/MASTER-MOLD",
+        ssh_destination: "operator@Coordinator.local",
+        workspace_root: "/Users/operator/Documents/Playground/Agentic Playground/MASTER-MOLD",
         worker_count: 1,
         capabilities: {},
         tags: ["remote", "approved-host"],
@@ -905,8 +905,8 @@ test("/office/api/hosts verifies an SSH host with a bounded liveness probe", { c
         metadata: {
           remote_access: {
             status: "approved",
-            ip_address: "10.1.2.76",
-            allowed_addresses: ["10.1.2.76"],
+            ip_address: "192.0.2.31",
+            allowed_addresses: ["192.0.2.31"],
           },
         },
       },
@@ -959,7 +959,7 @@ test("/office/api/hosts verifies an SSH host with a bounded liveness probe", { c
       },
       body: {
         action: "verify_remote_host",
-        host_id: "dans-mbp",
+        host_id: "coordinator",
       },
     });
 
@@ -968,7 +968,7 @@ test("/office/api/hosts verifies an SSH host with a bounded liveness probe", { c
     assert.equal(response.body.verification.connected, true);
     assert.equal(calls[0].action, "status");
     assert.equal(calls[1].action, "heartbeat");
-    assert.equal(calls[1].host_id, "dans-mbp");
+    assert.equal(calls[1].host_id, "coordinator");
     assert.equal(calls[1].telemetry.health_state, "healthy");
     assert.equal(calls[1].capabilities.remote_verify_ok, true);
   } finally {

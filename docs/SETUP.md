@@ -127,7 +127,7 @@ Peer federation sidecar:
 npm run federation:onboard -- \
   --vault Employee \
   --host-id this-host \
-  --peer http://Dans-MBP.local:8787
+  --peer http://Coordinator.local:8787
 ```
 
 `federation:onboard` checks prerequisites, creates or reuses host identity, stores recovery material in 1Password when available, writes non-secret `.env` federation settings, requests remote access from the peer, runs the sidecar once, runs the federation doctor, and prints the next step. Run the same onboarding command on any approved peer and change `--peer` to the other approved MASTER-MOLD HTTP endpoints. This is a mesh/tendril stream: each host captures locally, signs `POST /federation/ingest`, and each receiving peer stores the compact context/event payload in its own runtime events. See [Federation Mesh](./FEDERATION_MESH.md) for the wire diagram and team bootstrap sequence.
@@ -146,7 +146,7 @@ Useful operator follow-ups:
 
 ```bash
 npm run federation:doctor -- --json
-npm run federation:soak -- --peer http://Dans-MBP.local:8787 --iterations 3 --json
+npm run federation:soak -- --peer http://Coordinator.local:8787 --iterations 3 --json
 npm run federation:repair -- --action all --json
 ```
 

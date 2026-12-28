@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { Storage, type BenchmarkSuiteRecord, type ExperimentMetricDirection } from "../storage.js";
 import { mutationSchema, runIdempotentMutation } from "./mutation.js";
@@ -161,7 +161,8 @@ function resolveExperimentMetricDirection(direction: ExperimentMetricDirection) 
   return direction === "minimize" ? "minimize" : "maximize";
 }
 
-function mapSuiteProjectDirToHost(suiteProjectDir: string, hostWorkspaceRoot: string) {
+export function mapSuiteProjectDirToHost(suiteProjectDir: string, hostWorkspaceRoot: string, remote = false) {
+  if (remote && !path.isAbsolute(hostWorkspaceRoot)) throw new Error("Expected absolute SSH workspace");
   const cwd = process.cwd();
   const normalizedSuiteDir = path.resolve(suiteProjectDir);
   const normalizedHostWorkspaceRoot = path.resolve(hostWorkspaceRoot || normalizedSuiteDir);
@@ -169,24 +170,28 @@ function mapSuiteProjectDirToHost(suiteProjectDir: string, hostWorkspaceRoot: st
   const hostWorkspaceLooksLegacy = normalizedHostWorkspaceRoot
     .split(path.sep)
     .some((segment) => segment === "MCPlayground---Core-Template" || segment === "SUPERPOWERS");
-  if (fs.existsSync(normalizedSuiteDir) && (!fs.existsSync(normalizedHostWorkspaceRoot) || hostWorkspaceLooksLegacy)) {
+  if (!remote && fs.existsSync(normalizedSuiteDir) && (!fs.existsSync(normalizedHostWorkspaceRoot) || hostWorkspaceLooksLegacy)) {
     return normalizedSuiteDir;
   }
-  if (!normalizedSuiteDir.startsWith(normalizedCwd)) {
+  const relative = path.relative(normalizedCwd, normalizedSuiteDir);
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
     return normalizedHostWorkspaceRoot;
   }
-  const relative = path.relative(normalizedCwd, normalizedSuiteDir);
   return relative && relative !== "." ? path.join(normalizedHostWorkspaceRoot, relative) : normalizedHostWorkspaceRoot;
 }
 
 async function runBenchmarkCommand(input: {
   command: string;
   timeout_seconds: number;
+  local_control_plane?: boolean;
 }) {
   const runtimeDir = path.dirname(process.execPath);
+  const parentEnv: NodeJS.ProcessEnv = input.local_control_plane
+    ? { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL }
+    : process.env;
   const env = {
-    ...process.env,
-    MASTER_MOLD_NODE_BIN: process.env.MASTER_MOLD_NODE_BIN || process.execPath,
+    ...parentEnv,
+    MASTER_MOLD_NODE_BIN: parentEnv.MASTER_MOLD_NODE_BIN || process.execPath,
     PATH: [runtimeDir, process.env.PATH || ""].filter(Boolean).join(path.delimiter),
   };
   return await new Promise<{
@@ -196,10 +201,19 @@ async function runBenchmarkCommand(input: {
     signal: NodeJS.Signals | null;
     error: Error | null;
   }>((resolve) => {
-    const child = spawn("/bin/sh", ["-lc", input.command], {
+    const child = spawn("/bin/sh", [input.local_control_plane ? "-c" : "-lc", input.command], {
       env,
+      detached: input.local_control_plane === true,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const terminate = () => {
+      if (!input.local_control_plane || !child.pid) return child.kill("SIGKILL");
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    };
     const maxBuffer = 4 * 1024 * 1024;
     let stdout = "";
     let stderr = "";
@@ -207,7 +221,7 @@ async function runBenchmarkCommand(input: {
     let finished = false;
     const timeout = setTimeout(() => {
       processError = new Error(`Benchmark command timed out after ${input.timeout_seconds}s`);
-      child.kill("SIGKILL");
+      terminate();
     }, input.timeout_seconds * 1000);
     const finish = (status: number | null, signal: NodeJS.Signals | null) => {
       if (finished) {
@@ -229,14 +243,14 @@ async function runBenchmarkCommand(input: {
         stdout = (stdout + text).slice(0, maxBuffer);
         if (stdout.length >= maxBuffer) {
           processError = new Error("Benchmark stdout exceeded maxBuffer");
-          child.kill("SIGKILL");
+          terminate();
         }
         return;
       }
       stderr = (stderr + text).slice(0, maxBuffer);
       if (stderr.length >= maxBuffer) {
         processError = new Error("Benchmark stderr exceeded maxBuffer");
-        child.kill("SIGKILL");
+        terminate();
       }
     };
     child.stdout?.on("data", (chunk) => appendChunk("stdout", chunk));
@@ -331,11 +345,15 @@ export async function benchmarkRun(storage: Storage, input: z.infer<typeof bench
         fallback_worker_count: 1,
         fallback_shell: "/bin/zsh",
       });
-      const selectedSlot =
-        (input.host_id ? slots.find((slot) => slot.host_id === input.host_id) : null) ??
-        (fabric.default_host_id ? slots.find((slot) => slot.host_id === fabric.default_host_id) : null) ??
-        slots[0];
+      const localControlPlane = suite.suite_id === "autonomy.smoke.local";
+      const selectedSlot = localControlPlane
+        ? slots.find((slot) => slot.transport === "local" && (!input.host_id || slot.host_id === input.host_id))
+        : input.host_id
+          ? slots.find((slot) => slot.host_id === input.host_id)
+          : slots.find((slot) => slot.host_id === fabric.default_host_id) ?? slots[0];
       if (!selectedSlot) {
+        if (localControlPlane) throw new Error("No eligible local host for control-plane acceptance");
+        if (input.host_id) throw new Error("Requested benchmark worker is unavailable");
         throw new Error("No worker fabric hosts available for benchmark execution");
       }
 
@@ -393,13 +411,16 @@ export async function benchmarkRun(storage: Storage, input: z.infer<typeof bench
       const cleanupWorkspaces = readBooleanFlag((suite.metadata ?? {}).cleanup_workspaces);
       const caseResults = [];
       for (const [index, entry] of suite.cases.entries()) {
-        const hostProjectDir = mapSuiteProjectDirToHost(suite.project_dir, selectedSlot.workspace_root);
+        const hostProjectDir = localControlPlane
+          ? suite.project_dir
+          : mapSuiteProjectDirToHost(suite.project_dir, selectedSlot.workspace_root, selectedSlot.transport === "ssh");
         const plan = buildIsolatedExecutionPlan({
           base_workspace: hostProjectDir,
           command: entry.command,
           task_id: `${suite.suite_id}-${entry.case_id}-${crypto.randomUUID().slice(0, 8)}`,
           isolation_mode: suite.isolation_mode,
           cleanup_workspace: cleanupWorkspaces,
+          local_control_plane: localControlPlane,
         });
         const command =
           selectedSlot.transport === "ssh"
@@ -412,6 +433,7 @@ export async function benchmarkRun(storage: Storage, input: z.infer<typeof bench
         const spawned = await runBenchmarkCommand({
           command,
           timeout_seconds: entry.timeout_seconds,
+          local_control_plane: localControlPlane,
         });
         const durationMs = Date.now() - started;
         const stdout = String(spawned.stdout ?? "");
@@ -424,6 +446,17 @@ export async function benchmarkRun(storage: Storage, input: z.infer<typeof bench
               : entry.metric_mode === "reward_file"
                 ? readNumberFromRewardFile(entry.reward_file_path ?? "reward.txt", plan.workspace)
                 : readNumberFromRegex(stderr, entry.metric_regex ?? "");
+        if (localControlPlane && fs.existsSync(plan.workspace)) {
+          // Remove the worktree registration as well as its files, after reading
+          // any file-backed result and even if the command timed out.
+          const cleanup = spawnSync("git", ["-C", plan.base_workspace, "worktree", "remove", "--force", plan.workspace], {
+            stdio: "ignore",
+            timeout: 15_000,
+          });
+          if (cleanup.status !== 0 && !spawned.error) {
+            spawned.error = new Error("Failed to remove the isolated control-plane worktree");
+          }
+        }
         const ok = !spawned.error && spawned.signal === null && spawned.status === 0 && metricValue !== null;
 
         storage.appendRunEvent({

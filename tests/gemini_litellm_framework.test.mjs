@@ -15,7 +15,7 @@ const FRAMEWORK_FILES = [
   "docs/GEMINI_VERTEX_LITELLM.md",
 ];
 const DISALLOWED_PROJECT_ID = ["gen", "lang", "client", "0490838717"].join("-");
-const DISALLOWED_HOME_PATH = "/" + ["Users", "dan.driver"].join("/");
+const DISALLOWED_HOME_PATH = "/" + ["Users", "operator"].join("/");
 const DISALLOWED_OAUTH_PREFIX = ["ya", "29"].join("");
 const DISALLOWED_API_KEY_PREFIX = ["AI", "za"].join("");
 const DISALLOWED_PRIVATE_KEY_MARKER = ["-----BEGIN", "PRIVATE KEY-----"].join(" ");
@@ -73,7 +73,7 @@ test("Gemini LiteLLM install dry-run renders local config without loading launch
         "--port",
         "4999",
       ],
-      { cwd: REPO_ROOT, encoding: "utf8" }
+      { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, TRICHAT_GEMINI_API_ENABLED: "1" } }
     );
 
     assert.match(stdout, /dry_run=true/);

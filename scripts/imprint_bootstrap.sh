@@ -12,7 +12,7 @@ export IMPRINT_STDIO_COMMAND="${IMPRINT_STDIO_COMMAND:-node}"
 export IMPRINT_STDIO_ARGS="${IMPRINT_STDIO_ARGS:-dist/server.js}"
 
 export ANAMNESIS_IMPRINT_PROFILE_ID="${ANAMNESIS_IMPRINT_PROFILE_ID:-default}"
-export ANAMNESIS_IMPRINT_TITLE="${ANAMNESIS_IMPRINT_TITLE:-Dan Driver Imprint}"
+export ANAMNESIS_IMPRINT_TITLE="${ANAMNESIS_IMPRINT_TITLE:-Operator Imprint}"
 export ANAMNESIS_IMPRINT_MISSION="${ANAMNESIS_IMPRINT_MISSION:-Reduce friction between thought and execution while preserving local-first continuity.}"
 export ANAMNESIS_IMPRINT_PRINCIPLES="${ANAMNESIS_IMPRINT_PRINCIPLES:-Local-first by default|Idempotent mutations only|No stdout operational logging|Prefer deterministic execution paths}"
 export ANAMNESIS_IMPRINT_CONSTRAINTS="${ANAMNESIS_IMPRINT_CONSTRAINTS:-Do not exfiltrate local data|Use only approved local/runtime tools|Preserve tool-side safety checks}"

@@ -129,8 +129,8 @@ test("sidecar state summaries count active configured peers without losing histo
               peer: "http://peer-a.local:8787/",
               last_ok: true,
             },
-            "http://10.1.2.76:8787/": {
-              peer: "http://10.1.2.76:8787/",
+            "http://192.0.2.31:8787/": {
+              peer: "http://192.0.2.31:8787/",
               last_ok: false,
             },
           },
@@ -138,7 +138,7 @@ test("sidecar state summaries count active configured peers without losing histo
             {
               sequence: 7,
               generated_at: "2026-04-23T10:00:00.000Z",
-              pending_peers: ["http://10.1.2.76:8787/"],
+              pending_peers: ["http://192.0.2.31:8787/"],
             },
           ],
         },
@@ -207,27 +207,27 @@ test("sidecar state drops resend-window entries already covered by acknowledged 
 test("sidecar peer matching prefers durable hostname identity over locator drift", () => {
   const match = matchSidecarPeerResultToHost(
     {
-      "http://192.168.86.28:8787/": {
-        peer: "http://192.168.86.28:8787/",
+      "http://192.0.2.41:8787/": {
+        peer: "http://192.0.2.41:8787/",
         last_ok: true,
       },
-      "http://Dans-MBP.local:8787/": {
-        peer: "http://Dans-MBP.local:8787/",
+      "http://Coordinator.local:8787/": {
+        peer: "http://Coordinator.local:8787/",
         last_ok: true,
       },
     },
     {
-      hostname: "Dans-MBP.local",
-      current_remote_address: "192.168.86.28",
-      approved_ip_address: "10.1.3.224",
-      allowed_addresses: ["10.1.3.224"],
-      resolved_addresses: ["192.168.86.28"],
+      hostname: "Coordinator.local",
+      current_remote_address: "192.0.2.41",
+      approved_ip_address: "198.51.100.32",
+      allowed_addresses: ["198.51.100.32"],
+      resolved_addresses: ["192.0.2.41"],
     }
   );
 
   assert.ok(match);
   assert.equal(match.matched_by, "hostname");
-  assert.equal(match.result.peer, "http://Dans-MBP.local:8787/");
+  assert.equal(match.result.peer, "http://Coordinator.local:8787/");
 });
 
 test("sidecar state closes older outbox entries once a newer sequence is accepted by the peer", () => {

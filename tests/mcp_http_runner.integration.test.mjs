@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-test("mcp_http_runner forwards termination to its child process", async () => {
+test("mcp_http_runner preserves attached STDIO clients and forwards termination to its own child", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "mcp-http-runner-"));
   const scriptDir = path.join(tempDir, "scripts");
   fs.mkdirSync(scriptDir, { recursive: true });
@@ -18,6 +18,11 @@ test("mcp_http_runner forwards termination to its child process", async () => {
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(tempDir, "node_modules"), "dir");
   fs.copyFileSync(path.join(repoRoot, "scripts", "mcp_http_runner.mjs"), path.join(scriptDir, "mcp_http_runner.mjs"));
   fs.copyFileSync(path.join(repoRoot, "scripts", "mcp_runner_support.mjs"), path.join(scriptDir, "mcp_runner_support.mjs"));
+
+  const attachedServerPath = path.join(tempDir, "dist", "server.js");
+  fs.mkdirSync(path.dirname(attachedServerPath), { recursive: true });
+  fs.writeFileSync(attachedServerPath, "setInterval(() => {}, 1000);\n");
+  const attachedClient = spawn(process.execPath, [attachedServerPath], { cwd: tempDir, stdio: "ignore" });
 
   const childScriptPath = path.join(tempDir, "fake_child.mjs");
   const childPidPath = path.join(tempDir, "child.pid");
@@ -57,6 +62,7 @@ setInterval(() => {}, 1000);
     await waitFor(() => fs.existsSync(childPidPath), 5_000, "child pid file");
     const childPid = Number.parseInt(fs.readFileSync(childPidPath, "utf8").trim(), 10);
     assert.equal(Number.isInteger(childPid), true);
+    assert.equal(processAlive(attachedClient.pid), true, "HTTP startup must preserve a server owned by a live client");
 
     runner.kill("SIGTERM");
     const exitCode = await waitForExit(runner, 8_000);
@@ -65,9 +71,13 @@ setInterval(() => {}, 1000);
     await waitFor(() => fs.existsSync(childSignalPath), 5_000, "child signal file");
     assert.equal(fs.readFileSync(childSignalPath, "utf8").trim(), "SIGTERM");
     assert.equal(processAlive(childPid), false);
+    assert.equal(processAlive(attachedClient.pid), true, "HTTP shutdown must preserve the attached client");
   } finally {
     try {
       runner.kill("SIGKILL");
+    } catch {}
+    try {
+      attachedClient.kill("SIGKILL");
     } catch {}
     await rm(tempDir, { recursive: true, force: true });
   }

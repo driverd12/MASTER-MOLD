@@ -146,7 +146,7 @@ npm run federation:soak -- --peer http://peer-a.local:8787 --peer http://peer-b.
 npm run federation:soak -- --peer http://peer-a.local:8787 --apply
 npm run federation:repair -- --action all --json
 npm run federation:repair -- --action sidecar-stale --peer http://peer-a.local:8787
-npm run federation:stage-peer -- --ssh dan.driver@Dans-MBP.local --host-id dans-mbp --remote-peer http://Dans-MBP.local:8787 --local-peer http://Dans-MacBook-Pro.local:8787 --json
+npm run federation:stage-peer -- --ssh operator@Coordinator.local --host-id coordinator --remote-peer http://Coordinator.local:8787 --local-peer http://Worker-A.local:8787 --json
 npm run federation:benchmark -- --hosts 3 --events-per-host 80 --json
 ```
 

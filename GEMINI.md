@@ -87,52 +87,63 @@ data/hub.sqlite         → Primary durable state store (SQLite)
 - **Operator Surface**: Prefer the visible office launchers (`npm run trichat:office:web`, `npm run agentic:suite`) when humans need reassurance about live agent activity.
 - **Visible Claude Mirror**: On macOS, explicit Claude-targeted ingress may mirror into the visible Claude terminal when `TRICHAT_VISIBLE_CLAUDE_MIRROR_ON_INGRESS=1`, but that mirror is still non-canonical.
 
-## Infrastructure: LiteLLM Proxy & Vertex AI ADC
+## Infrastructure: CLI/IDE Access and the Retired API Gateway
 
-Gemini routes through a per-workstation LiteLLM proxy for keyless auth and regional failover:
+Gemini API/Vertex/LiteLLM is retired by default. The Gemini CLI bridge remains
+available independently, and Antigravity connects as an inbound MCP client to
+the shared authenticated service at `http://127.0.0.1:8787/`. An IDE connection
+does not create an outbound Gemini adapter or prove hosted model readiness.
 
-- **Proxy**: `http://127.0.0.1:4000` (persistent via launchd `com.litellm.proxy`)
-- **Auth**: Google ADC (Application Default Credentials) — keyless, browser-based OAuth
-- **Project**: supplied by each operator through `GOOGLE_CLOUD_PROJECT` or their local LiteLLM config
-- **Config**: per-user `~/.gemini/proxy/config.yaml`; do not commit local project IDs or generated configs
-- **Credentials**: per-user ADC at `~/.config/gcloud/application_default_credentials.json`; never commit credential files
+Without explicit opt-in, `TRICHAT_GEMINI_MODE=auto` uses only the CLI, and
+`TRICHAT_GEMINI_MODE=api` refuses before an API call. Credentials and leftover
+proxy/project environment variables alone do not restore API fallback or
+activate a gateway health probe.
 
-**Available models through the proxy:**
+The default CLI bridge refuses before dispatch when it sees inherited API
+keys/Vertex selectors, known saved Vertex/API authentication, or inspected
+settings it cannot verify. Parent environment values and user files remain
+unchanged. Custom executables and other CLI-specific configuration mechanisms
+are not sandboxed by this guard; do not claim that it proves every possible CLI
+execution avoids cloud APIs.
 
-| Model Name | Backend | Region / endpoint coverage |
-|---|---|---|
-| `gemini-2.5-pro` | Vertex AI | 15 configured regions |
-| `gemini-2.5-flash` | Vertex AI | 22 configured regions |
-| `gemini-router` | Vertex AI (2.5 Flash) | 14 configured regions |
-| `gemma-local-4b` | Ollama (Apple Silicon) | local |
-| `gemma-local-12b` | Ollama (Apple Silicon) | local |
+Only a separately requested legacy operation should set
+`TRICHAT_GEMINI_API_ENABLED=1`. That lane has its own credentials, proxy
+configuration, and current health checks; the repository does not require a
+fixed number of endpoints. See `docs/GEMINI_VERTEX_LITELLM.md` for the opt-in
+workflow. Its health audits can send requests to cloud models and consume quota.
 
-MASTER-MOLD expects 53 configured LiteLLM entries total on this host: 51 Vertex AI Gemini endpoints plus 2 local Ollama Gemma endpoints. The exact operator project, ADC credential file, and local proxy config stay outside the repo.
+Preserve the operator's existing Gemini CLI settings and IDE MCP profile.
+Do not force `vertex-ai` authentication, rewrite those profiles to use port 4000,
+or remove independently owned credentials/services as a side effect of this
+policy. Keep project identities, generated proxy configuration, ADC JSON, and
+API credentials out of tracked files and diagnostic output.
 
-**Gemma Local** is a sibling agent in the roster (`gemma-local`), providing zero-latency first-pass inference on Apple Silicon via Ollama. The ring leader can route bounded tasks to Gemma when speed matters more than frontier capability.
-
-**Gemini CLI settings** (`~/.gemini/settings.json`) enforce `vertex-ai` auth and route traffic through the proxy via `GOOGLE_VERTEX_BASE_URL`.
+**Gemma Local** (`gemma-local`) uses Ollama independently of this gateway. Keep
+its `gemma3:4b` and `gemma3:12b` backends and unrelated routes intact; require
+actual model availability before presenting the local lane as ready.
 
 ## Setup Validation Checklist
 
-Run these tools to verify environment readiness:
+Use the checks relevant to the current task to verify environment readiness:
+
 1. `health.tools`
 2. `health.storage`
-3. `health.litellm_proxy`
-4. `provider.bridge`
-5. `kernel.summary`
-6. `office.snapshot`
-7. `migration.status`
-8. `pack.hooks.list`
-9. `trichat.summary`
+3. `provider.bridge`
+4. `kernel.summary`
+5. `office.snapshot`
+6. `migration.status`
+7. `pack.hooks.list`
+8. `trichat.summary`
 
-Verify proxy readiness: `curl -s http://127.0.0.1:4000/health/readiness | python3 -m json.tool`
-Verify full endpoint inventory: `curl -s http://127.0.0.1:4000/health | python3 -m json.tool`
+`health.litellm_proxy` is optional and relevant only to a deliberately enabled
+legacy gateway. Its default retired status is not an outage. Do not run raw
+proxy health requests as a routine IDE check; they bypass MASTER-MOLD's opt-in
+policy and may audit cloud endpoints.
 
 ## Breadcrumbs
 
 - See `AGENTS.md` for the full mission and agent roster strategy.
 - See `README.md` for high-level project overview.
 - See `docs/COWORKER_QUICKSTART_CURSOR_CODEX.md` for environment setup.
-- See `~/.gemini/proxy/config.yaml` for LiteLLM proxy model routing.
+- See `docs/GEMINI_VERTEX_LITELLM.md` only for an explicitly requested legacy API/gateway operation.
 - See `config/trichat_agents.json` for the full agent roster (currently 14 agents including Gemma Local).

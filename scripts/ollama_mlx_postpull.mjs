@@ -1172,7 +1172,7 @@ async function runImprintPersistence({
     args: {
       mutation: createMutation("imprint-profile-set", mutationCounter),
       profile_id: profileId,
-      title: existingProfile.profile?.title ?? "Dan Driver Imprint",
+      title: existingProfile.profile?.title ?? "Operator Imprint",
       mission:
         existingProfile.profile?.mission ??
         "Reduce friction between thought and execution while preserving local-first continuity.",

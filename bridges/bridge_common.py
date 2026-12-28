@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import shutil
 import socket
 import subprocess
@@ -590,6 +591,36 @@ def build_attempt_meta(*, attempts: int, transient_failures: int, provider: str,
     return payload
 
 
+def _run_cli_process(command: list[str], workspace: Path, timeout: float) -> subprocess.CompletedProcess:
+    """Bound the whole CLI wrapper process group, including status subprocesses."""
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=str(workspace),
+        start_new_session=os.name == "posix",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException as error:
+            # subprocess.run kills only its immediate child on timeout. CLI
+            # launchers can leave grandchildren running, so terminate their
+            # isolated group before retrying or releasing this invocation.
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
+            stdout, stderr = proc.communicate()
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr) from error
+            raise
+        return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 def run_cli_command(
     *,
     command: list[str],
@@ -610,14 +641,7 @@ def run_cli_command(
         attempts += 1
         remaining = max(1.0, deadline - time.monotonic())
         try:
-            proc = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=remaining,
-                cwd=str(workspace),
-                check=False,
-            )
+            proc = _run_cli_process(command, workspace, remaining)
         except FileNotFoundError as error:
             raise RuntimeError(f"command not found: {command[0]} ({error})") from error
         except subprocess.TimeoutExpired as error:

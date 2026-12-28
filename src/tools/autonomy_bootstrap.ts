@@ -337,6 +337,8 @@ function detectLocalHost(storage: Storage, input: z.infer<typeof autonomyBootstr
           tmux_target_queue_per_worker: budget.tmux_target_queue_per_worker,
           memory_free_percent: profile.memory_free_percent,
           swap_used_gb: profile.swap_used_gb,
+          memory_pressure: profile.memory_pressure,
+          swapouts_quiet_verified: profile.swapouts_quiet_verified,
         },
       },
     },

@@ -1246,13 +1246,12 @@ function evaluateExpectedArtifacts(
 
 function goalSupportsAutorun(goalAutonomyMode: string | null | undefined) {
   return (
-    goalAutonomyMode === "stage" ||
     goalAutonomyMode === "execute_bounded" ||
     goalAutonomyMode === "execute_destructive_with_approval"
   );
 }
 
-function shouldTriggerGoalAutorun(
+export function shouldTriggerGoalAutorun(
   storage: Storage,
   task: TaskRecord,
   planContext: { plan: PlanRecord; step: PlanStepRecord } | null
@@ -1279,7 +1278,9 @@ function shouldTriggerGoalAutorun(
 
   const workflowFlag = readBoolean(planContext.plan.metadata.workflow_autorun_enabled);
   const goal = storage.getGoalById(planContext.plan.goal_id);
-  const enabled = explicitFlag === true || workflowFlag === true || goalSupportsAutorun(goal?.autonomy_mode);
+  // Completion evidence must not turn record-only/staged intake into execution.
+  // Stale dispatch/workflow flags cannot override the current goal's mode.
+  const enabled = goalSupportsAutorun(goal?.autonomy_mode);
   return {
     enabled,
     reason: enabled ? (workflowFlag === true ? "plan-workflow-autorun" : goal ? `goal:${goal.autonomy_mode}` : "dispatch-enabled") : "goal-autonomy-disabled",

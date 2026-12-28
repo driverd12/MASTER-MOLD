@@ -11,7 +11,7 @@ Before starting, ask Dan for these values:
 ```bash
 export MASTER_MOLD_REPO_URL="https://github.com/driverd12/MASTER-MOLD.git"
 export MASTER_MOLD_HOST_ID="<stable-coworker-host-id>"
-export DAN_MASTER_MOLD_PEER_URL="http://<dan-host>.local:8787"
+export COORDINATOR_MASTER_MOLD_PEER_URL="http://<coordinator-host>.local:8787"
 export MASTER_MOLD_1PASSWORD_VAULT="<vault-name>"
 ```
 
@@ -109,7 +109,7 @@ cd "$HOME/Documents/Playground/Agentic Playground/MASTER-MOLD"
 npm run federation:onboard -- \
   --host-id "$MASTER_MOLD_HOST_ID" \
   --vault "$MASTER_MOLD_1PASSWORD_VAULT" \
-  --peer "$DAN_MASTER_MOLD_PEER_URL" \
+  --peer "$COORDINATOR_MASTER_MOLD_PEER_URL" \
   --require-1password \
   --json
 ```
@@ -124,7 +124,7 @@ If onboarding reports that remote access is pending, send Dan only this non-secr
 host_id: <MASTER_MOLD_HOST_ID>
 hostname: <output of hostname>
 local_mcp_url: http://<this-mac-hostname>.local:8787
-peer_requested: <DAN_MASTER_MOLD_PEER_URL>
+peer_requested: <COORDINATOR_MASTER_MOLD_PEER_URL>
 provider_primary: claude-cli
 doctor_status: <ok / findings summary, with no tokens or secrets>
 ```
@@ -139,7 +139,7 @@ cd "$HOME/Documents/Playground/Agentic Playground/MASTER-MOLD"
 npm run federation:onboard -- \
   --host-id "$MASTER_MOLD_HOST_ID" \
   --vault "$MASTER_MOLD_1PASSWORD_VAULT" \
-  --peer "$DAN_MASTER_MOLD_PEER_URL" \
+  --peer "$COORDINATOR_MASTER_MOLD_PEER_URL" \
   --require-1password \
   --json
 ```
@@ -169,7 +169,7 @@ set -euo pipefail
 cd "$HOME/Documents/Playground/Agentic Playground/MASTER-MOLD"
 
 npm run federation:soak -- \
-  --peer "$DAN_MASTER_MOLD_PEER_URL" \
+  --peer "$COORDINATOR_MASTER_MOLD_PEER_URL" \
   --iterations 3 \
   --json
 ```
@@ -213,7 +213,7 @@ Check:
 
 - Dan's MCP HTTP lane is running.
 - Coworker and Dan are on the same LAN or VPN path.
-- `DAN_MASTER_MOLD_PEER_URL` is correct.
+- `COORDINATOR_MASTER_MOLD_PEER_URL` is correct.
 - Dan approved the durable `host_id`, not just the current IP.
 - The bearer secret is present through 1Password or approved local setup.
 
@@ -226,7 +226,7 @@ npm run --silent federation:doctor -- --json
 ### Sidecar Stale
 
 ```bash
-npm run federation:repair -- --action sidecar-stale --peer "$DAN_MASTER_MOLD_PEER_URL" --json
+npm run federation:repair -- --action sidecar-stale --peer "$COORDINATOR_MASTER_MOLD_PEER_URL" --json
 npm run --silent federation:doctor -- --json
 ```
 
